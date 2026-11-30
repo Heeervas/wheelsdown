@@ -18,7 +18,7 @@ Details behind the [README](../README.md). The README keeps every guarantee and 
 
 A submission becomes a ticket, journaled step by step in the state directory. The branch is resolved to a full commit id once, at admission. Newer commits on the branch stay on the branch and do not change what lands.
 
-Landing runs in a detached worker, not in your terminal. Killing the CLI does not stop it. The next `land`, `wait`, `resume` or `cleanup` starts a worker that observes what Git contains and continues; `status` does not advance tickets, but may create the private state directory.
+Landing runs in a detached worker, not in your terminal. Killing the CLI does not stop it. The next `land`, `wait`, `resume` or `cleanup` starts a worker that observes what Git contains and continues; `status` does not advance tickets, but may create or tighten the private state directory.
 
 Recovery trusts Git, not journal labels: if the target already contains the candidate, or the remote already has it, that step counts as done. A check-only ticket (`--check`) never enters write recovery.
 
@@ -30,7 +30,7 @@ Running the same `land` again (same branch, commit, target, remote, mode, `--kee
 
 Checks come from `wheelsdown.toml` on the target's base commit, not from the candidate. Without one, the land is refused unless you pass `--bootstrap`, which trusts the candidate's own file once (for the first config commit).
 
-Each check runs with `sh -c` in the private scratch worktree `.worktrees/wheelsdown` (added to `.git/info/exclude`). Your worktrees are not touched until cleanup.
+Each check runs with `sh -c` in the private scratch worktree `.worktrees/wheelsdown` (added to `.git/info/exclude`). Branch worktrees are not touched until cleanup; the worktree with the target checked out is fast-forwarded.
 
 Environment passed to checks:
 
@@ -51,9 +51,9 @@ A failure result includes the failing check, its exit code, the last 40 lines of
 A passing check result is stored as a receipt. A later `land` of the same branch, commit and note, on an unchanged target and remote with unchanged inputs, can restore the exact commit that was checked instead of rerunning the checks.
 
 - A receipt is keyed by the inputs the checks actually saw, plus `receipts.inputs` and `checkout.links`.
-- An input that links to a directory outside itself is never keyed, so the checks run.
+- Only the declared `[receipts] inputs` and the `[checkout] links` sources are fingerprinted, not everything the checks read.
 - A reused result is accepted only if the restored scratch and the inputs still match.
-- Inputs are compared by state, not byte for byte. A file is hashed by content. A directory is hashed as a sorted listing of each entry's relative path, size, modification time and mode; file contents inside it are not read. A symlink inside it contributes its link text, and its target's path, size, mtime and mode if the target is a file outside the directory. A link to a directory outside the input, or one that does not resolve, disables reuse. A missing input is recorded as missing.
+- Inputs are compared by state, not byte for byte. A file is hashed by content. A directory is hashed as a sorted listing of each entry's relative path, size, modification time and mode; file contents inside it are not read. A symlink inside it contributes its link text, and its target's path, size, mtime and mode if the target is a file outside the directory. A link inside a directory input that points to a directory outside it, or does not resolve, disables reuse. A missing path, including a top-level dangling link, is recorded as missing.
 - Reuse is never guaranteed. These all mean the checks run again: a flaky pass (one that needed a retry), a missing or pruned receipt, inputs that differ from what the checks saw, inputs that cannot be observed (for example a dangling symlink).
 
 Retention: the newest 50 receipts and the last 20 candidates, plus any a pending ticket needs.
@@ -72,13 +72,13 @@ The remote must have exactly one push URL. Delivery is proven, and the remote br
 
 ## Push retry and a changed config
 
-If the read-back after a push shows the remote target moved, wheelsdown merges that tip once and retries. It stops (exit `4`) only if the check policy, meaning the checks themselves, differs from the one this landing was checked under; an edit to `wheelsdown.toml` that leaves the checks the same does not stop it. Then it runs neither set of checks and the local landing stays. Review the changed policy; `wheelsdown resume <id>` then merges that remote tip and runs its checks.
+If the read-back after a push shows the remote target moved, wheelsdown merges that tip once and retries. It stops for review (exit `4`) if the remote's check policy differs from the one this landing was checked under. The policy is `[[checks]]`, `[env] pass`, `[checkout] links` and `[receipts] inputs`; edits to other keys, such as timeouts or `[cleanup]`, do not stop it. Then it runs neither set of checks and the local landing stays. The retry can also end for other reasons: invalid config, a merge conflict, failed checks or unconfirmed delivery. Review the changed policy; `wheelsdown resume <id>` then merges that remote tip and runs its checks.
 
 ## Cleanup eligibility
 
 The worktree, local branch and remote branch are judged together: all three are removed only if all are eligible, otherwise all are kept. Removal is a sequence of Git operations, not one atomic step. All of these must hold:
 
-- Delivery is re-proven at the remote's push URL.
+- Delivery is re-proven at the remote's push URL (only when a remote is configured). Without a remote, do not run a delayed `cleanup` after rolling the target back: it checks against the recorded landing, not the current target.
 - The local and remote branch tips are contained in what was delivered.
 - No tracked changes, no untracked or ignored files (except `cleanup.allow_ignored` and `checkout.links`), and no assume-unchanged or skip-worktree entries (Git hides edits behind them).
 - The path is not the main or scratch worktree, is not a symlink, and is registered with a matching back link.
@@ -112,4 +112,4 @@ If that copy needs `env.pass` names the ticket did not capture, the ticket waits
 
 State lives in `<git-common-dir>/wheelsdown/`: tickets, logs, receipts. The directory is `0700` and files are `0600`. Candidates are kept at `refs/wheelsdown/candidates/<id>` and receipt commits under `refs/wheelsdown/`. Do not delete these by hand.
 
-`env.pass` values of 4 or more characters are replaced by `***` in results; shorter ones are not masked. URL credentials are never printed or stored, but a remote URL with embedded credentials is passed to `git` on its command line, where other local users may see it: use a credential helper. `--note` text is stored and printed as written. The full check log is written as the check printed it. Checks, notes and logs must not contain secrets.
+`env.pass` values of 4 or more bytes are replaced by `***` in results; shorter ones are not masked. URL credentials are never printed or stored by wheelsdown, but a remote URL with embedded credentials is passed to `git` on its command line, where other local users may see it: use a credential helper. `--note` text and raw check logs are kept as written. Checks, notes and logs must not contain secrets.

@@ -57,7 +57,7 @@ wheelsdown pone los aterrizajes en serie en tu máquina, sin servidor, sin funci
                       only when provably safe
 ```
 
-Cada paso queda registrado en un ticket. Tras una caída, el siguiente `land`, `wait`, `resume` o `cleanup` observa lo que contiene Git y continúa (`status` no hace avanzar los tickets, pero puede crear el directorio de estado privado). Detalles: [docs/how-it-works.md](docs/how-it-works.md) (en inglés).
+Cada paso queda registrado en un ticket. Tras una caída, el siguiente `land`, `wait`, `resume` o `cleanup` observa lo que contiene Git y continúa (`status` no hace avanzar los tickets, pero puede crear o reforzar los permisos del directorio de estado privado). Detalles: [docs/how-it-works.md](docs/how-it-works.md) (en inglés).
 
 ## Instalación
 
@@ -135,7 +135,7 @@ Para obtener pruebas sin aterrizar nada (ejecuta las comprobaciones, o reutiliza
 wheelsdown land feature --check
 ```
 
-Un `land` posterior de la misma rama, commit y nota, con la rama destino, el remoto y las entradas sin cambios, puede reutilizar ese resultado correcto. La reutilización nunca está garantizada: un éxito intermitente, un recibo ausente o entradas cambiadas o no observables vuelven a ejecutar las comprobaciones ([detalles](docs/how-it-works.md#receipts-keying-and-reuse)).
+Un `land` posterior de la misma rama, commit y nota, con la rama destino, el remoto y las entradas sin cambios, puede reutilizar ese resultado correcto. La reutilización nunca está garantizada: un resultado que solo pasó tras un reintento, un recibo ausente o entradas cambiadas o no observables vuelven a ejecutar las comprobaciones ([detalles](docs/how-it-works.md#receipts-keying-and-reuse)).
 
 ## Uso desde un entorno de agentes
 
@@ -255,7 +255,7 @@ inputs = ["rust-toolchain.toml"]
 | `0` | Aterrizado (o, con `--check`, las comprobaciones pasaron). |
 | `1` | Rechazado: conflicto, fallo de comprobaciones, o la rama destino local y la remota han divergido. |
 | `2` | Error de uso, de configuración o local. La salida incluye un `fix`. |
-| `3` | Pendiente: o bien el observador se desenganchó y el ticket sigue ejecutándose, o bien el ticket está aparcado hasta `resume` y no se ejecuta nada. Ejecuta el comando `again` del resultado: `wheelsdown wait <id>` o `wheelsdown resume <id>`. |
+| `3` | Pendiente: o bien el observador se desenganchó y el ticket está en cola o en ejecución, o bien el ticket está aparcado hasta `resume` y no se ejecuta nada. Ejecuta el comando `again` del resultado: `wheelsdown wait <id>` o `wheelsdown resume <id>`. |
 | `4` | Aterrizado en local, entrega no demostrada (push pendiente o sin confirmar). Usa `wheelsdown resume <id>`. |
 
 Un resultado de fallo indica la comprobación que falló, su código de salida, las últimas 40 líneas de salida, la ruta del log y una reproducción sobre el candidato conservado (`refs/wheelsdown/candidates/<id>`; se conservan los últimos 20). La reproducción no recrea `checkout.links` ni `env.pass`; añádelos a mano.
@@ -271,11 +271,11 @@ Se explican en [docs/how-it-works.md](docs/how-it-works.md).
 - **Los worktrees de las ramas no se tocan.** La fusión y las comprobaciones ocurren en un worktree privado, `.worktrees/wheelsdown`. El worktree que tiene la rama destino en checkout se actualiza con `git merge --ff-only`; los worktrees de las ramas no se tocan hasta la limpieza.
 - **Nunca forzado.** Los push nombran el commit y no se fuerzan. La única operación forzada es el borrado, protegido por lease, de la rama remota aterrizada.
 - **Prueba de entrega.** Tras un push, wheelsdown consulta la URL de push del remoto. Sin prueba, el resultado es la salida `4` y no se limpia nada.
-- **Mismas comprobaciones en el reintento del push.** Si la rama destino remota se movió, wheelsdown la fusiona una vez y reintenta. Si la política de comprobaciones (las comprobaciones en sí) cambió allí, no se ejecuta nada y el resultado es la salida `4`; revisa la política modificada antes de `wheelsdown resume <id>`, que ejecuta las comprobaciones nuevas. Las ediciones que dejan las comprobaciones iguales no lo detienen ([detalles](docs/how-it-works.md#push-retry-and-a-changed-config)).
+- **Mismas comprobaciones en el reintento del push.** Si la rama destino remota se movió a un commit que el aterrizaje no tiene, wheelsdown la fusiona una vez y reintenta. Si la política de comprobaciones del remoto (`[[checks]]`, `env.pass`, `checkout.links`, `receipts.inputs`) es distinta, no se ejecuta nada y el resultado es la salida `4`; revisa la política modificada antes de `wheelsdown resume <id>`, que ejecuta las comprobaciones nuevas. Las ediciones de otras claves, como los timeouts o `[cleanup]`, no lo detienen ([detalles](docs/how-it-works.md#push-retry-and-a-changed-config)).
 - **Limpieza protegida.** El worktree, la rama local y la rama remota se eliminan solo si las tres son demostrablemente seguras; si no, se conservan las tres. La eliminación es una secuencia de pasos de Git, no atómica. El resultado lista `removed`, `kept` o `absent` por recurso, con el motivo ([elegibilidad](docs/how-it-works.md#cleanup-eligibility)).
 - **Recuperación desde Git, no desde etiquetas.** Si la rama destino o el remoto ya tienen el candidato, ese paso está hecho. Un ticket solo de comprobación nunca entra en la recuperación con escritura.
 - **Worker desacoplado.** Matar la CLI no detiene un aterrizaje. Git se ejecuta con los avisos de terminal desactivados; fetch, push y ls-remote tienen el timeout de red.
-- **Estado privado.** Directorio de estado `0700`, archivos `0600`. Los valores de `env.pass` de 4 o más caracteres se muestran como `***` (los más cortos no se enmascaran). Las credenciales de las URL nunca se imprimen ni se guardan, pero una URL con credenciales incrustadas se pasa a `git` en su línea de comandos, visible para otros usuarios locales: usa un credential helper. El texto de `--note` y los logs de las comprobaciones se guardan tal como se escribieron, así que no metas secretos en ellos.
+- **Estado privado.** Directorio de estado `0700`, archivos `0600`. Los valores de `env.pass` de 4 o más bytes se muestran como `***` (los más cortos no se enmascaran). Las credenciales de las URL nunca las imprime ni las guarda wheelsdown, pero una URL con credenciales incrustadas se pasa a `git` en su línea de comandos, visible para otros usuarios locales: usa un credential helper. El texto de `--note` y los logs sin procesar de las comprobaciones se guardan tal como se escribieron, así que no metas secretos en ellos.
 
 ## Limitaciones conocidas
 

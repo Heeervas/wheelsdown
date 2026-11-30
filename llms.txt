@@ -12,7 +12,7 @@
   - `0`: Landed (or, with `--check`, the checks passed).
   - `1`: Refused: conflict, checks failed, or the local and remote target diverged.
   - `2`: Usage, configuration or local error. The output includes a `fix`.
-  - `3`: Pending: either the observer detached and the ticket keeps running, or the ticket is parked until `resume` and nothing runs. Run the `again` command from the result: `wheelsdown wait <id>` or `wheelsdown resume <id>`.
+  - `3`: Pending: either the observer detached and the ticket is queued or running, or the ticket is parked until `resume` and nothing runs. Run the `again` command from the result: `wheelsdown wait <id>` or `wheelsdown resume <id>`.
   - `4`: Landed locally, delivery not proven (push pending or unconfirmed). Use `wheelsdown resume <id>`.
 - **Checks** come from `wheelsdown.toml` as committed on the target branch, not from the candidate. Without one the land is refused unless `--bootstrap`, which trusts the candidate's own file once, for the first config commit. Checks run the candidate's scripts, tests and build files with your permissions; the environment is restricted, not sandboxed. Land only branches whose code you would run yourself.
 - **Agent skill:** `wheelsdown skill` prints the agent skill.

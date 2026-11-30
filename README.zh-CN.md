@@ -57,7 +57,7 @@ wheelsdown 在你的本机上让落地操作串行执行，不需要服务器、
                       only when provably safe
 ```
 
-每一步都会记录在工单（ticket）的日志中。崩溃之后，下一次 `land`、`wait`、`resume` 或 `cleanup` 会先观察 Git 中实际包含的内容，再继续往下执行（`status` 不会推进工单，但可能创建私有状态目录）。详情见 [docs/how-it-works.md](docs/how-it-works.md)（英文）。
+每一步都会记录在工单（ticket）的日志中。崩溃之后，下一次 `land`、`wait`、`resume` 或 `cleanup` 会先观察 Git 中实际包含的内容，再继续往下执行（`status` 不会推进工单，但可能创建或收紧私有状态目录的权限）。详情见 [docs/how-it-works.md](docs/how-it-works.md)（英文）。
 
 ## 安装
 
@@ -255,7 +255,7 @@ inputs = ["rust-toolchain.toml"]
 | `0` | 已落地（使用 `--check` 时，表示检查通过）。 |
 | `1` | 被拒绝：冲突、检查失败，或本地与远程的目标分支已经分叉。 |
 | `2` | 用法、配置或本地错误。输出中包含一条 `fix`。 |
-| `3` | 待处理：要么观察者已脱离而工单仍在运行，要么工单停放等待 `resume` 而没有任何进程在运行。请运行结果中的 `again` 命令：`wheelsdown wait <id>` 或 `wheelsdown resume <id>`。 |
+| `3` | 待处理：要么观察者已脱离而工单处于排队或运行中，要么工单停放等待 `resume` 而没有任何进程在运行。请运行结果中的 `again` 命令：`wheelsdown wait <id>` 或 `wheelsdown resume <id>`。 |
 | `4` | 已在本地落地，但交付未得到证明（推送待处理或未确认）。请使用 `wheelsdown resume <id>`。 |
 
 失败结果会给出失败的检查、其退出码、输出的最后 40 行、日志路径，以及在保留的候选提交（`refs/wheelsdown/candidates/<id>`；保留最近 20 个）上的复现方法。该复现方法不会重建 `checkout.links` 或 `env.pass`；请手动补上。
@@ -271,11 +271,11 @@ inputs = ["rust-toolchain.toml"]
 - **分支工作树不会被触碰。** 合并和检查都在一个私有工作树 `.worktrees/wheelsdown` 中进行。检出了目标分支的那个工作树通过 `git merge --ff-only` 更新；各分支工作树在清理之前不会被触碰。
 - **绝不强制推送。** 推送时指明具体提交，且不使用强制。唯一的强制操作，是带租约保护的、对已落地远程分支的删除。
 - **交付证明。** 推送之后，wheelsdown 会向远程仓库的推送 URL 查询。没有证明时，结果为退出码 `4`，且不会清理任何内容。
-- **推送重试时使用相同的检查。** 如果远程的目标分支发生了移动，wheelsdown 会合并一次并重试。如果检查策略（即检查本身）在那里发生了变化，则不会运行任何内容，结果为退出码 `4`；请先审阅变更后的策略，再运行 `wheelsdown resume <id>`，它会运行新的检查。不改变检查内容的编辑不会阻止它（[详情](docs/how-it-works.md#push-retry-and-a-changed-config)）。
+- **推送重试时使用相同的检查。** 只有当远程的目标分支移动到了一个本次落地所没有的提交时，wheelsdown 才会合并一次并重试。如果远程的检查策略（`[[checks]]`、`env.pass`、`checkout.links`、`receipts.inputs`）有所不同，则不会运行任何内容，结果为退出码 `4`；请先审阅变更后的策略，再运行 `wheelsdown resume <id>`，它会运行新的检查。对其他键（例如超时或 `[cleanup]`）的修改不会阻止它（[详情](docs/how-it-works.md#push-retry-and-a-changed-config)）。
 - **有防护的清理。** 工作树、本地分支和远程分支，只有在三者均可证明安全时才会全部移除，否则全部保留。移除是一系列 Git 步骤，不是原子操作。结果会逐项列出每个资源的状态：`removed`、`kept` 或 `absent`，并附上原因（[资格条件](docs/how-it-works.md#cleanup-eligibility)）。
 - **依据 Git 恢复，而非依据标签。** 如果目标分支或远程仓库已经包含候选提交，则该步骤视为已完成。仅检查（check-only）的工单绝不会进入写入恢复。
 - **脱离终端的 worker。** 终止 CLI 不会中止落地。Git 运行时禁用终端提示；fetch、push 和 ls-remote 都有网络超时。
-- **私有状态。** 状态目录权限为 `0700`，文件权限为 `0600`。长度为 4 个及以上字符的 `env.pass` 值显示为 `***`（更短的不会被遮盖）。URL 中的凭据既不会被打印，也不会被存储，但带内嵌凭据的 URL 会出现在传给 `git` 的命令行上，其他本地用户可以看到：请使用凭据助手。`--note` 文本和检查日志按原样存储，因此请勿在其中放入机密信息。
+- **私有状态。** 状态目录权限为 `0700`，文件权限为 `0600`。4 个及以上字节的 `env.pass` 值显示为 `***`（更短的不会被遮盖）。URL 中的凭据不会被 wheelsdown 打印或存储，但带内嵌凭据的 URL 会出现在传给 `git` 的命令行上，其他本地用户可以看到：请使用凭据助手。`--note` 文本和原始检查日志按原样保留，因此请勿在其中放入机密信息。
 
 ## 已知限制
 

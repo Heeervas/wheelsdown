@@ -55,7 +55,7 @@ wheelsdown serializes landings on your machine, with no server, forge feature or
                       only when provably safe
 ```
 
-Every step is journaled in a ticket. After a crash, the next `land`, `wait`, `resume` or `cleanup` observes what Git contains and continues (`status` does not advance tickets, but may create the private state directory). Details: [docs/how-it-works.md](docs/how-it-works.md).
+Every step is journaled in a ticket. After a crash, the next `land`, `wait`, `resume` or `cleanup` observes what Git contains and continues (`status` does not advance tickets, but may create or tighten the private state directory). Details: [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Install
 
@@ -253,7 +253,7 @@ inputs = ["rust-toolchain.toml"]
 | `0` | Landed (or, with `--check`, the checks passed). |
 | `1` | Refused: conflict, checks failed, or the local and remote target diverged. |
 | `2` | Usage, configuration or local error. The output includes a `fix`. |
-| `3` | Pending: either the observer detached and the ticket keeps running, or the ticket is parked until `resume` and nothing runs. Run the `again` command from the result: `wheelsdown wait <id>` or `wheelsdown resume <id>`. |
+| `3` | Pending: either the observer detached and the ticket is queued or running, or the ticket is parked until `resume` and nothing runs. Run the `again` command from the result: `wheelsdown wait <id>` or `wheelsdown resume <id>`. |
 | `4` | Landed locally, delivery not proven (push pending or unconfirmed). Use `wheelsdown resume <id>`. |
 
 A failure result gives the failing check, its exit code, the last 40 lines of output, the log path and a repro on the kept candidate (`refs/wheelsdown/candidates/<id>`; the last 20 are kept). The repro does not recreate `checkout.links` or `env.pass`; add them by hand.
@@ -269,11 +269,11 @@ Explained in [docs/how-it-works.md](docs/how-it-works.md).
 - **Branch worktrees are untouched.** Merging and checking happen in a private worktree, `.worktrees/wheelsdown`. The worktree with the target checked out is updated by `git merge --ff-only`; branch worktrees are untouched until cleanup.
 - **Never forced.** Pushes name the commit and are not forced. The one forced operation is the lease-protected deletion of the landed remote branch.
 - **Proof of delivery.** After a push, wheelsdown asks the remote's push URL. Without proof the result is exit `4` and nothing is cleaned up.
-- **Same checks on the push retry.** If the remote target moved, wheelsdown merges it once and retries. If the check policy (the checks themselves) changed there, nothing runs and the result is exit `4`; review the changed policy before `wheelsdown resume <id>`, which runs the new checks. Edits that leave the checks the same do not stop it ([details](docs/how-it-works.md#push-retry-and-a-changed-config)).
+- **Same checks on the push retry.** If the remote target moved to a commit the landing lacks, wheelsdown merges it once and retries. If the remote's check policy (`[[checks]]`, `env.pass`, `checkout.links`, `receipts.inputs`) differs, nothing runs and the result is exit `4`; review the changed policy before `wheelsdown resume <id>`, which runs the new checks. Edits to other keys, such as timeouts or `[cleanup]`, do not stop it ([details](docs/how-it-works.md#push-retry-and-a-changed-config)).
 - **Guarded cleanup.** Worktree, local branch and remote branch are all removed only if all are provably safe, otherwise all are kept. Removal is a sequence of Git steps, not atomic. The result lists `removed`, `kept` or `absent` per resource, with the reason ([eligibility](docs/how-it-works.md#cleanup-eligibility)).
 - **Recovery from Git, not labels.** If the target or remote already has the candidate, that step is done. A check-only ticket never enters write recovery.
 - **Detached worker.** Killing the CLI does not stop a land. Git runs with terminal prompts disabled; fetch, push and ls-remote have the network timeout.
-- **Private state.** State directory `0700`, files `0600`. `env.pass` values of 4+ characters show as `***` (shorter are not masked). URL credentials are never printed or stored, but a URL with embedded credentials is passed to `git` on its command line, visible to other local users: use a credential helper. `--note` text and check logs are stored as written, so keep secrets out.
+- **Private state.** State directory `0700`, files `0600`. `env.pass` values of 4+ bytes show as `***` (shorter are not masked). URL credentials are never printed or stored by wheelsdown, but a URL with embedded credentials is passed to `git` on its command line, visible to other local users: use a credential helper. `--note` text and raw check logs are kept as written, so keep secrets out.
 
 ## Known limits
 
