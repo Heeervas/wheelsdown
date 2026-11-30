@@ -9,6 +9,7 @@ mod guard;
 mod init;
 mod pipeline;
 mod proc;
+mod redact;
 mod repo;
 mod report;
 mod scratch;

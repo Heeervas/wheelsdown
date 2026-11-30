@@ -4,6 +4,7 @@
 use super::*;
 use crate::git::Worktree;
 use crate::ticket::{CleanupPlan, Resource};
+use deliver::single_push_url;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -67,10 +68,28 @@ impl Job<'_> {
             .find(|worktree| worktree.branch.as_deref() == Some(branch_ref.as_str()));
         let branch = self.git.resolve(cwd, &branch_ref)?;
         let mut remote_branch = None;
-        if let Some(remote) = self.ticket.remote.clone() {
-            let url = self
-                .git
-                .run(cwd, &["remote", "get-url", "--push", &remote])?;
+        if self.ticket.remote.is_some() {
+            let url = match single_push_url(
+                &self.git,
+                cwd,
+                self.ticket.remote.as_deref().unwrap_or_default(),
+            )? {
+                Ok(url) => url,
+                Err((message, _)) => return Ok(Err(message)),
+            };
+            // A delayed cleanup may meet a remapped remote: delivery must hold at the endpoint
+            // the remote branch is deleted from.
+            let landed = self.ticket.landed.clone().unwrap_or_default();
+            match self.prove(&url, &landed)? {
+                Proof::Delivered => {}
+                Proof::Absent(_) => {
+                    return Ok(Err(format!(
+                        "{} does not have the landed commit",
+                        crate::redact::urls(&url)
+                    )));
+                }
+                Proof::Unknown(message) => return Ok(Err(message)),
+            }
             let listed =
                 self.git
                     .raw_network(&self.repo.main, &["ls-remote", &url, &branch_ref], &[])?;
@@ -94,20 +113,27 @@ impl Job<'_> {
         if let Some(reason) = self.blocker(observed)? {
             return Ok(keep_all(observed, &reason));
         }
-        // Journal exactly what will be removed before removing anything.
-        self.ticket.cleanup_plan = Some(CleanupPlan {
-            worktree: observed
-                .worktree
-                .as_ref()
-                .map(|worktree| worktree.path.to_string_lossy().to_string()),
-            worktree_head: observed
-                .worktree
-                .as_ref()
-                .and_then(|worktree| worktree.head.clone()),
-            branch: observed.branch.clone(),
-            remote_branch: observed.remote_branch.clone(),
-        });
-        self.save()?;
+        // Journal exactly what will be removed before removing anything; a retry after a
+        // crash enforces this first plan instead of writing a new one.
+        if self.ticket.cleanup_plan.is_none() {
+            self.ticket.cleanup_plan = Some(CleanupPlan {
+                worktree: observed
+                    .worktree
+                    .as_ref()
+                    .map(|worktree| worktree.path.to_string_lossy().to_string()),
+                worktree_head: observed
+                    .worktree
+                    .as_ref()
+                    .and_then(|worktree| worktree.head.clone()),
+                worktree_gitdir: observed
+                    .worktree
+                    .as_ref()
+                    .and_then(|worktree| backlinked_gitdir(&worktree.path)),
+                branch: observed.branch.clone(),
+                remote_branch: observed.remote_branch.clone(),
+            });
+            self.save()?;
+        }
 
         let mut report = keep_all(observed, "");
         let cwd = self.repo.common.clone();
@@ -128,6 +154,27 @@ impl Job<'_> {
                 ));
             }
             report.worktree = resource("removed", reason);
+            crash_point("worktree-remove");
+        }
+        let branch_ref = self.branch_ref();
+        let checked_out = self
+            .git
+            .worktrees(&cwd)?
+            .into_iter()
+            .find(|worktree| worktree.branch.as_deref() == Some(branch_ref.as_str()));
+        if let Some(worktree) = checked_out {
+            let reason = format!(
+                "`{}` is checked out in {}",
+                self.ticket.branch,
+                worktree.path.display()
+            );
+            if observed.branch.is_some() {
+                report.branch = resource("kept", &reason);
+            }
+            if observed.remote_branch.is_some() {
+                report.remote_branch = resource("kept", &reason);
+            }
+            return Ok(report);
         }
         if let Some(oid) = &observed.branch {
             let deleted = self
@@ -161,38 +208,56 @@ impl Job<'_> {
         Ok(resource("kept", network_message(&pushed)))
     }
 
-    /// The first reason the three resources must be kept, if any.
-    fn blocker(&mut self, observed: &Observed) -> Step<Option<String>> {
-        let landed = self.ticket.landed.clone().unwrap_or_default();
-        let plan = self.ticket.cleanup_plan.clone().unwrap_or_default();
+    /// On a retry, what exists now must be what the first attempt journaled (or already
+    /// removed): anything new, moved or replaced since then is kept.
+    fn plan_mismatch(&self, observed: &Observed) -> Option<String> {
+        let plan = self.ticket.cleanup_plan.as_ref()?;
         let branch = &self.ticket.branch;
-        if let Some(oid) = &observed.branch {
-            if plan.branch.as_ref().is_some_and(|planned| planned != oid) {
-                return Ok(Some(format!(
-                    "local branch `{branch}` moved since cleanup started"
-                )));
-            }
-            if !self.delivered(oid, &landed)? {
-                return Ok(Some(format!(
-                    "local branch `{branch}` has commits that were not delivered"
-                )));
+        if let Some(worktree) = &observed.worktree {
+            let path = worktree.path.to_string_lossy().to_string();
+            let same = plan.worktree.as_deref() == Some(path.as_str())
+                && plan.worktree_head == worktree.head
+                && plan.worktree_gitdir.is_some()
+                && plan.worktree_gitdir == backlinked_gitdir(&worktree.path);
+            if !same {
+                return Some(format!(
+                    "the worktree for `{branch}` at {path} is not the one cleanup journaled"
+                ));
             }
         }
-        if let Some(oid) = &observed.remote_branch {
-            if plan
-                .remote_branch
-                .as_ref()
-                .is_some_and(|planned| planned != oid)
-            {
-                return Ok(Some(format!(
-                    "remote branch `{branch}` moved since cleanup started"
-                )));
-            }
-            if !self.delivered(oid, &landed)? {
-                return Ok(Some(format!(
-                    "remote branch `{branch}` has commits that were not delivered"
-                )));
-            }
+        if observed.branch.is_some() && observed.branch != plan.branch {
+            return Some(format!(
+                "local branch `{branch}` changed since cleanup started"
+            ));
+        }
+        if observed.remote_branch.is_some() && observed.remote_branch != plan.remote_branch {
+            return Some(format!(
+                "remote branch `{branch}` changed since cleanup started"
+            ));
+        }
+        None
+    }
+
+    /// The first reason the three resources must be kept, if any.
+    fn blocker(&mut self, observed: &Observed) -> Step<Option<String>> {
+        if let Some(reason) = self.plan_mismatch(observed) {
+            return Ok(Some(reason));
+        }
+        let landed = self.ticket.landed.clone().unwrap_or_default();
+        let branch = &self.ticket.branch;
+        if let Some(oid) = &observed.branch
+            && !self.delivered(oid, &landed)?
+        {
+            return Ok(Some(format!(
+                "local branch `{branch}` has commits that were not delivered"
+            )));
+        }
+        if let Some(oid) = &observed.remote_branch
+            && !self.delivered(oid, &landed)?
+        {
+            return Ok(Some(format!(
+                "remote branch `{branch}` has commits that were not delivered"
+            )));
         }
         if let Some(worktree) = &observed.worktree {
             return self.worktree_blocker(worktree, observed.branch.as_deref());
@@ -233,7 +298,15 @@ impl Job<'_> {
         if worktree.head.as_deref() != branch {
             return Ok(Some(format!("{shown} HEAD differs from the branch")));
         }
+        if backlinked_gitdir(path).is_none() {
+            return Ok(Some(format!(
+                "{shown} and its registration in the repository do not point at each other"
+            )));
+        }
         if let Some(reason) = self.dirty(path)? {
+            return Ok(Some(reason));
+        }
+        if let Some(reason) = self.hidden_index_entries(path)? {
             return Ok(Some(reason));
         }
         let scan = scan_processes(path);
@@ -285,6 +358,38 @@ impl Job<'_> {
         Ok(None)
     }
 
+    /// `git status` (and a non-forced `git worktree remove`) does not see edits to files
+    /// marked assume-unchanged or skip-worktree, so their bytes cannot be verified: keep.
+    fn hidden_index_entries(&self, path: &Path) -> Step<Option<String>> {
+        let listed = self.git.raw(path, &["ls-files", "-v", "-z"])?;
+        if !listed.success() {
+            return Ok(Some(format!(
+                "cannot read the index: {}",
+                listed.stderr_text()
+            )));
+        }
+        let text = String::from_utf8_lossy(&listed.stdout).to_string();
+        for entry in text.split('\0') {
+            let Some(tag) = entry.chars().next() else {
+                continue;
+            };
+            let file = entry.get(2..).unwrap_or_default();
+            if tag.is_ascii_lowercase() {
+                return Ok(Some(format!(
+                    "{} has an assume-unchanged file whose edits Git hides: {file}",
+                    path.display()
+                )));
+            }
+            if tag == 'S' {
+                return Ok(Some(format!(
+                    "{} has a skip-worktree file whose edits Git hides: {file}",
+                    path.display()
+                )));
+            }
+        }
+        Ok(None)
+    }
+
     fn ignored_is_allowed(&self, root: &Path, file: &str) -> bool {
         let file = file.trim_end_matches('/');
         let config = self.config();
@@ -298,6 +403,18 @@ impl Job<'_> {
         });
         allowed || link
     }
+}
+
+/// The worktree's administrative directory, if its `.git` file points there and that
+/// directory's `gitdir` points back at this worktree.
+fn backlinked_gitdir(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path.join(".git")).ok()?;
+    let gitdir = path.join(text.trim().strip_prefix("gitdir: ")?);
+    let gitdir = fs::canonicalize(gitdir).ok()?;
+    let back = fs::read_to_string(gitdir.join("gitdir")).ok()?;
+    let back = gitdir.join(back.trim());
+    let points_back = fs::canonicalize(back).ok()? == fs::canonicalize(path.join(".git")).ok()?;
+    points_back.then(|| gitdir.to_string_lossy().to_string())
 }
 
 struct Scan {

@@ -160,6 +160,22 @@ fn cleanup_keeps_all_three_unless_provably_safe() {
     assert_eq!(statuses(&dirty), ["kept", "kept", "absent"]);
     assert!(fx.root.join("wt-dirty/notes.txt").exists());
 
+    // An edit Git hides (assume-unchanged) keeps everything: its bytes cannot be verified.
+    fx.branch("hidden", "settings.txt", "shared\n");
+    let hidden = fx.root.join("wt-hidden");
+    fx.git(
+        &hidden,
+        &["update-index", "--assume-unchanged", "settings.txt"],
+    );
+    fs::write(hidden.join("settings.txt"), "local only\n").unwrap();
+    let kept_hidden = fx.run(&["land", "hidden", "--json"]);
+    assert_eq!(kept_hidden.code, 0, "{}", kept_hidden.stderr);
+    assert_eq!(statuses(&kept_hidden), ["kept", "kept", "absent"]);
+    assert_eq!(
+        fs::read_to_string(hidden.join("settings.txt")).unwrap(),
+        "local only\n"
+    );
+
     // --keep keeps all; a branch that moved afterwards is kept by a later cleanup.
     fx.branch("kept", "kept.txt", "x\n");
     let kept = fx.run(&["land", "kept", "--keep", "--json"]);
@@ -170,4 +186,28 @@ fn cleanup_keeps_all_three_unless_provably_safe() {
     assert_eq!(retry.code, 0, "{}", retry.stderr);
     assert_eq!(statuses(&retry), ["kept", "kept", "absent"]);
     assert_eq!(fx.rev("kept"), moved);
+}
+
+#[test]
+fn a_cleanup_retry_keeps_a_worktree_it_did_not_journal() {
+    let fx = Fixture::new(Some(CHECKED));
+    fx.branch("feature", "f.txt", "f\n");
+    // The first attempt removes the worktree, then dies before deleting the branch.
+    let id = land_and_crash(&fx, "feature", "worktree-remove", "verified");
+    assert!(!fx.root.join("wt-feature").exists());
+    // Meanwhile someone checks the branch out again somewhere else.
+    let replacement = fx.root.join("again");
+    let path = replacement.to_string_lossy().to_string();
+    fx.git(&fx.repo, &["worktree", "add", "-q", &path, "feature"]);
+
+    let result = fx.run(&["wait", &id, "--json"]);
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    assert_eq!(result.field("outcome"), "landed");
+    assert_eq!(result.json["cleanup"]["worktree"]["status"], "kept");
+    assert_eq!(result.json["cleanup"]["branch"]["status"], "kept");
+    assert!(replacement.join("f.txt").exists());
+    assert!(
+        !fx.git(&fx.repo, &["branch", "--list", "feature"])
+            .is_empty()
+    );
 }

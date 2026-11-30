@@ -33,6 +33,9 @@ impl From<anyhow::Error> for CliError {
 }
 
 pub fn print_error(error: &CliError, as_json: bool) -> i32 {
+    let message = crate::redact::urls(&error.message);
+    let fix = crate::redact::urls(&error.fix);
+    let error = CliError { message, fix };
     if as_json {
         let object = json!({
             "outcome": "error",

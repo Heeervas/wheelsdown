@@ -5,7 +5,6 @@ use crate::repo::Repo;
 use crate::store::Store;
 use crate::ticket::{State, Ticket};
 use anyhow::{Context, Result};
-use std::fs::OpenOptions;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -20,9 +19,15 @@ pub const DETACH_COMMAND: &str = "__detach";
 /// that worker re-checks the queue after releasing the lock, so no ticket is stranded.
 pub fn kick(repo: &Repo, store: &Store) -> Result<()> {
     let mut intermediate = spawn_self(DETACH_COMMAND, &repo.common, &store.logs())?;
-    intermediate
+    let status = intermediate
         .wait()
         .context("cannot start the wheelsdown worker")?;
+    if !status.success() {
+        anyhow::bail!(
+            "cannot start the wheelsdown worker (detach helper exited with {status}); see {}",
+            store.logs().join("worker.log").display()
+        );
+    }
     Ok(())
 }
 
@@ -36,10 +41,7 @@ pub fn detach(common: &Path) -> Result<()> {
 
 fn spawn_self(command: &str, common: &Path, logs: &Path) -> Result<std::process::Child> {
     let exe = std::env::current_exe().context("cannot locate the wheelsdown binary")?;
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(logs.join("worker.log"))?;
+    let log = crate::store::private_log(&logs.join("worker.log"), false)?;
     Command::new(exe)
         .arg(command)
         .arg(common)
@@ -59,6 +61,7 @@ pub fn run(common: &Path) -> Result<()> {
         if !store.try_run_lock()? {
             return Ok(());
         }
+        store.with_queue_lock(|| store.remove_finished_sidecars())?;
         drain(&store, &repo)?;
         crate::store::release_run_lock();
         let waiting = store

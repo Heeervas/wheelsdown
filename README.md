@@ -53,7 +53,7 @@ wheelsdown is one command that serializes these landings on your machine. It nee
                       only when provably safe
 ```
 
-Every step is journaled in a per-submission ticket. If the process or the machine dies, the next `wheelsdown` command observes what Git actually contains and continues from there.
+Every step is journaled in a per-submission ticket. If the process or the machine dies, the next `land`, `wait`, `resume` or `cleanup` starts a worker that observes what Git actually contains and continues from there (`status` only reads).
 
 ## Install
 
@@ -119,7 +119,7 @@ On success the target contains your work, the remote has it, and the worktree an
 wheelsdown land feature --check
 ```
 
-A later `land` of the same branch, commit and note, on an unchanged target and remote with unchanged inputs, reuses that passing result: it restores the exact commit that was checked instead of running the checks again.
+A later `land` of the same branch, commit and note, on an unchanged target and remote with unchanged inputs, can reuse that passing result: it restores the exact commit that was checked instead of running the checks again. Reuse is conditional, never guaranteed: a flaky pass, a missing or pruned receipt, inputs that differ from what the checks saw, or inputs that cannot be observed (for example a dangling symlink) all mean the checks run again.
 
 The very first config commit can be landed with `wheelsdown land <branch> --bootstrap`, which explicitly trusts the candidate's own `wheelsdown.toml` that one time.
 
@@ -141,7 +141,7 @@ Agent-specific behaviour:
 - **A shell timeout does not stop the land.** The submitting command prints the ticket id and `wheelsdown wait <id>` to stderr before it waits. If the harness kills the call, run that command; it attaches to the same ticket. `--wait-timeout SECS` and `--no-wait` detach on purpose and exit with `3`.
 - **`--keep` while the owner still works.** Without it, a successful land retires the branch's worktree. Pass `--keep` when the agent will keep using that worktree, and run `wheelsdown cleanup <id>` later.
 - **`--check` before review.** It produces evidence on the exact candidate without touching the target.
-- **Optional guard.** `wheelsdown guard install` adds a pre-push hook that refuses direct pushes to the target unless `WHEELSDOWN_PUSH=1`, so a stray `git push origin main` is caught. It goes where Git looks for hooks (`core.hooksPath` included), guards the target configured when you install it (reinstall after changing `target`), and never overwrites or removes a hook it did not write.
+- **Optional guard.** `wheelsdown guard install` adds a pre-push hook that refuses direct pushes to the target unless `WHEELSDOWN_PUSH=1`, so a stray `git push origin main` is caught. It goes where Git looks for hooks (`core.hooksPath` included), guards the target configured when you install it (reinstall after changing `target`; the target must be a plain branch name of letters, digits, `.`, `_`, `/` and `-`), and never overwrites or removes a hook it did not write: it recognises its own hook only by the exact content it generates.
 
 ## Command reference
 
@@ -171,7 +171,7 @@ Agent-specific behaviour:
 
 `wait`, `resume` and `cleanup` take `--json`, `--wait-timeout <secs>` and `--no-wait` like `land`. `status` takes `--json` and `--limit <N>`. Running the same `land` again (same branch, commit, target, remote, mode, `--keep`, note and `--bootstrap`) attaches to the pending ticket instead of queueing a duplicate.
 
-`target`, `remote` and the `env.pass` names are read at submission from the `wheelsdown.toml` committed at the main worktree's `HEAD`. The worker reads the checks from the copy on the target it integrates with, and refuses the ticket (with a fix) if that copy names a different target or remote.
+`target`, `remote` and the `env.pass` names are read at submission from the `wheelsdown.toml` committed at the main worktree's `HEAD`. The worker reads the checks from the copy on the target it integrates with, and refuses the ticket (with a fix) if that copy names a different target or remote. If that copy needs `env.pass` names the ticket did not capture, the ticket waits for `wheelsdown resume <id>`, which captures them from the calling shell (and refuses if they are not set there). The remote must have exactly one push URL: wheelsdown proves delivery, and deletes the remote branch, at that one endpoint, and refuses a remote with several.
 
 ## `wheelsdown.toml`
 
@@ -185,8 +185,8 @@ Committed at the repository root of the target branch. Only `[[checks]]` is requ
 | `[[checks]]` `timeout` | `1800` | Seconds before the check's process group is killed (TERM, then KILL after 10 s). |
 | `[[checks]]` `retries` | `0` | `0` or `1`. A pass that needed the retry is reported as flaky and is never reused. |
 | `[receipts] inputs` | `[]` | Extra files or directories whose content decides whether a stored check result may be reused. `~` is allowed. |
-| `[checkout] links` | `[]` | Paths symlinked from your main worktree into the scratch worktree (for example `node_modules`). They count as receipt inputs. |
-| `[git] network_timeout` | `300` | Seconds before a fetch, push or ls-remote is treated as failed. |
+| `[checkout] links` | `[]` | Relative paths (no `..`) symlinked from your main worktree into the scratch worktree (for example `node_modules`). They count as receipt inputs. A candidate that puts a symlink or file on the way to a link, or its own file at the link path, is refused. |
+| `[git] network_timeout` | `300` | Seconds before a fetch, push or ls-remote is treated as failed (it is then stopped, with a short grace before it is killed). |
 | `[env] pass` | `[]` | Names of extra environment variables passed to checks. |
 | `[cleanup] allow_ignored` | `[]` | Ignored paths that do not block removing a worktree. |
 
@@ -242,22 +242,23 @@ inputs = ["rust-toolchain.toml"]
 | `1` | Refused: conflict, checks failed, or the local and remote target diverged. |
 | `2` | Usage, configuration or local error. The output includes a `fix`. |
 | `3` | Pending: the observer detached; the ticket keeps running. Use `wheelsdown wait <id>`. |
-| `4` | Landed locally, push pending. Use `wheelsdown resume <id>`. |
+| `4` | Landed locally, delivery not proven (push pending or unconfirmed). Use `wheelsdown resume <id>`. |
 
-A failure result includes the failing check, its exit code, the last 40 lines of output, the log path and a command to reproduce it on the kept candidate. Candidates stay at `refs/wheelsdown/candidates/<id>` (the last 20 are kept).
+A failure result includes the failing check, its exit code, the last 40 lines of output, the log path and a starting point for reproducing it on the kept candidate. The repro does not recreate `checkout.links` or `env.pass`; add those by hand when the check needs them. Values of `env.pass` names are replaced by `***` in the result, and URL credentials are never printed or stored, but the full check log is written as the check printed it: checks must not print secrets. The state directory is private to your user (`0700`, files `0600`). Candidates stay at `refs/wheelsdown/candidates/<id>` (the last 20 are kept).
 
 ## Safety guarantees
 
 - **Pinned input.** The branch is resolved to a full commit id once, at admission. A branch that moves while queued does not change what lands, and the newer commits stay on the branch.
 - **Checks you cannot weaken.** Checks come from `wheelsdown.toml` on the target's base commit, not from the candidate. Without one, the land is refused unless you pass `--bootstrap`.
-- **No stale green.** Before and after the checks, the scratch worktree is verified to be exactly the candidate, clean, and the inputs unchanged. Any drift triggers one fresh recheck, then a refusal.
+- **No stale green.** Before and after the checks, the scratch worktree is verified to be exactly the candidate with no tracked-file or index changes, and the inputs unchanged. Untracked and ignored files the checks write are not inspected. Any drift triggers one fresh recheck, then a refusal. A stored result is keyed by the inputs the checks actually saw, and a reused one is accepted only if the restored scratch and the inputs still match. When a check ends, anything left in its process group is stopped (SIGTERM, then SIGKILL) before the queue moves on.
 - **Compare-and-swap target.** The target moves only to the checked candidate and only from the base it was integrated on. If it moved, wheelsdown integrates again (at most 3 times). In a worktree that has the target checked out, the move is a `--ff-only` merge that Git itself refuses when it would overwrite local files.
 - **Never your worktree.** Merging and checking happen in a private detached worktree at `.worktrees/wheelsdown` (added to `.git/info/exclude`). Your worktrees are not touched until cleanup.
 - **Never forced.** Pushes name the commit explicitly and are not forced. The one forced operation is the lease-protected deletion of the landed remote branch.
-- **Proof of delivery.** After a push, wheelsdown asks the remote and checks the commit arrived. If it cannot prove it, the result is "landed locally, push pending" (exit `4`) and nothing is cleaned up.
-- **Guarded cleanup.** The worktree, local branch and remote branch are retired together, or all kept. Removal requires: the local and remote branch tips are contained in what was delivered; no tracked changes, untracked or ignored files (except `cleanup.allow_ignored` and `checkout.links`); not the main or scratch worktree, and not a symlink; and no process of yours with its working directory or an open file inside. The exact commit ids to delete are journaled first, the local branch is deleted only at that id and the remote branch only under a lease on it. The process check reads `/proc`: processes the kernel will not show you (non-dumpable ones such as the systemd user manager, `ssh-agent` or setcap daemons) are skipped and listed in the reason; any other process that cannot be read keeps everything. wheelsdown's own `land` and `wait` processes do not count, but a shell sitting in the worktree does. The result lists `removed`, `kept` or `absent` per resource, with the reason.
+- **Proof of delivery.** After a push, wheelsdown asks the remote's push URL and checks the commit arrived. If it cannot prove it, the result is "landed locally, push pending" (exit `4`) and nothing is cleaned up.
+- **Same checks on the push retry.** If the remote target moved and its `wheelsdown.toml` differs from the one this landing was checked under, wheelsdown runs neither: the local landing stays and the result is exit `4`. Review the change; `wheelsdown resume <id>` then merges that remote tip and runs its checks.
+- **Guarded cleanup.** The worktree, local branch and remote branch are judged together: all three are removed only if all are eligible, otherwise all are kept. Removal itself is a sequence of Git operations, not one atomic step. Removal requires: delivery re-proven at the remote's push URL; the local and remote branch tips are contained in what was delivered; no tracked changes, untracked or ignored files (except `cleanup.allow_ignored` and `checkout.links`), and no assume-unchanged or skip-worktree entries (Git hides their edits); not the main or scratch worktree, not a symlink, and registered with a matching back link; and no process of yours with its working directory or an open file inside. The exact worktree, its HEAD and the commit ids to delete are journaled first; a later attempt keeps anything that differs from that journal. The local branch is deleted only at that id and only if no worktree has it checked out, and the remote branch only under a lease on it. The process check reads `/proc`: processes the kernel will not show you (non-dumpable ones such as the systemd user manager, `ssh-agent` or setcap daemons) are skipped and listed in the reason; any other process that cannot be read keeps everything. wheelsdown's own `land` and `wait` processes do not count, but a shell sitting in the worktree does. The result lists `removed`, `kept` or `absent` per resource, with the reason.
 - **Crash recovery from Git, not labels.** If the target already contains the candidate, or the remote already has it, recovery treats that step as done. A check-only ticket never enters write recovery.
-- **Detached worker.** Landing runs in a worker process, not in your terminal. Killing the CLI does not stop it. Git calls inside the worker never prompt and have network timeouts, so a stuck fetch cannot hold the queue indefinitely.
+- **Detached worker.** Landing runs in a worker process, not in your terminal. Killing the CLI does not stop it. Git calls inside the worker never prompt and have network timeouts, and a helper that keeps their output open is abandoned after a short drain, so a stuck fetch cannot hold the queue indefinitely.
 
 ## Known limits
 
@@ -288,7 +289,7 @@ Honest summary: if you need batching today, look at mergetrain. If you use Claud
 
 **Does it need GitHub?** No. Any remote that accepts a normal `git push` works, including a bare repository on disk. With no `remote`, landings are local only.
 
-**What if the checks pass but the push is rejected?** wheelsdown fetches and re-integrates once. If the push still cannot be proven, you get exit `4` and a ticket you can retry with `wheelsdown resume <id>`; nothing is cleaned up.
+**What if the checks pass but the push is rejected?** wheelsdown fetches and re-integrates once (unless the remote changed `wheelsdown.toml`; see the push-retry guarantee). If the push still cannot be proven, you get exit `4` and a ticket you can retry with `wheelsdown resume <id>`; nothing is cleaned up.
 
 **My shell call timed out. Did the land stop?** No. Run the `wheelsdown wait <id>` command that was printed.
 
@@ -296,7 +297,7 @@ Honest summary: if you need batching today, look at mergetrain. If you use Claud
 
 **Can a branch skip the checks?** No. A branch can only change the checks through a landed commit on the target, or once through `--bootstrap`.
 
-**Where is the state?** In `<git-common-dir>/wheelsdown/`: tickets, logs and receipts. Candidate and receipt commits are kept under `refs/wheelsdown/` (the last 20 candidates and the newest 50 receipts, plus any a pending ticket needs). Do not delete these by hand.
+**Where is the state?** In `<git-common-dir>/wheelsdown/` (private to your user): tickets, logs and receipts. Candidate and receipt commits are kept under `refs/wheelsdown/` (the last 20 candidates and the newest 50 receipts, plus any a pending ticket needs). Do not delete these by hand.
 
 **Is `status` showing a stuck lock?** An orphaned process holding the run lock blocks the queue on purpose; `wheelsdown status` shows the holder's PIDs (and `--json` each ticket's `worker_pid`). There is no age-based reclaim.
 

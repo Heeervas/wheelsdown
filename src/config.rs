@@ -3,7 +3,7 @@
 use crate::git::Git;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Component, Path};
 
 pub const FILE: &str = "wheelsdown.toml";
 
@@ -127,6 +127,17 @@ impl Config {
             }
             names.push(check.name.clone());
         }
+        for link in &self.checkout.links {
+            let plain = Path::new(link)
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)));
+            if link.is_empty() || !plain {
+                bail!(
+                    "wheelsdown.toml: checkout.links `{link}` must be a relative path inside the \
+                     worktree, without `..`"
+                );
+            }
+        }
         Ok(())
     }
 
@@ -145,4 +156,19 @@ impl Config {
 
 pub fn short(oid: &str) -> &str {
     oid.get(..12).unwrap_or(oid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_stay_inside_the_worktree() {
+        let parse = |link: &str| Config::parse(&format!("[checkout]\nlinks = [\"{link}\"]\n"));
+        assert!(parse("node_modules").is_ok());
+        assert!(parse("frontend/node_modules").is_ok());
+        for bad in ["/etc", "../shared", "a/../../b", "./x", ""] {
+            assert!(parse(bad).is_err(), "{bad} must be refused");
+        }
+    }
 }

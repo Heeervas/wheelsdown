@@ -3,17 +3,19 @@
 use crate::config::{Check, Config};
 use crate::proc::{self, Sink};
 use crate::ticket::{Failure, Ticket};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 const TAIL_LINES: usize = 40;
+/// At most this much of a failed log's end is read to show its last lines.
+const TAIL_BYTES: u64 = 64 * 1024;
 
 pub enum Verdict {
     Passed { flaky: bool },
@@ -52,10 +54,10 @@ pub fn run_all(
     env: &BTreeMap<String, String>,
     logs: &Path,
 ) -> Result<Verdict> {
-    fs::create_dir_all(logs)?;
     let mut flaky = false;
-    for check in &config.checks {
-        let log = logs.join(format!("{}.log", file_safe(&check.name)));
+    for (index, check) in config.checks.iter().enumerate() {
+        // The position keeps names unique when two check names map to the same file name.
+        let log = logs.join(format!("{:02}-{}.log", index + 1, file_safe(&check.name)));
         let mut attempt = 0;
         loop {
             let finished = run_one(check, scratch, env, &log)?;
@@ -71,7 +73,7 @@ pub fn run_all(
                 check: check.name.clone(),
                 exit_code: finished.code(),
                 timed_out: finished.timed_out,
-                last_lines: tail(&log),
+                last_lines: tail(&log, secret_values(config, env)),
                 log: log.to_string_lossy().to_string(),
                 repro: repro(check, env),
             }));
@@ -86,7 +88,7 @@ fn run_one(
     env: &BTreeMap<String, String>,
     log: &Path,
 ) -> Result<proc::Finished> {
-    let file = File::create(log).with_context(|| format!("cannot create {}", log.display()))?;
+    let file = crate::store::private_log(log, true)?;
     let mut command = Command::new("/bin/sh");
     command
         .args(["-c", &check.command])
@@ -106,16 +108,46 @@ fn run_one(
     Ok(finished)
 }
 
-fn tail(log: &Path) -> Vec<String> {
-    let Ok(file) = File::open(log) else {
+/// The last lines of a failed check's log, reading at most [`TAIL_BYTES`] from its end, with
+/// `env.pass` values replaced.
+fn tail(log: &Path, secrets: Vec<&str>) -> Vec<String> {
+    let Ok(mut file) = File::open(log) else {
         return Vec::new();
     };
-    let lines: Vec<String> = BufReader::new(file).lines().map_while(Result::ok).collect();
-    let start = lines.len().saturating_sub(TAIL_LINES);
-    lines[start..].to_vec()
+    let length = file.metadata().map_or(0, |meta| meta.len());
+    let start = length.saturating_sub(TAIL_BYTES);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let mut lines: Vec<&str> = text.lines().collect();
+    if start > 0 && !lines.is_empty() {
+        // The first line read is probably cut.
+        lines.remove(0);
+    }
+    let first = lines.len().saturating_sub(TAIL_LINES);
+    lines[first..]
+        .iter()
+        .map(|line| crate::redact::text(line, &secrets))
+        .collect()
 }
 
-/// A command that reruns the failed check on the kept candidate.
+/// The `env.pass` values a check received.
+fn secret_values<'a>(config: &Config, env: &'a BTreeMap<String, String>) -> Vec<&'a str> {
+    config
+        .env
+        .pass
+        .iter()
+        .filter_map(|name| env.get(name).map(String::as_str))
+        .collect()
+}
+
+/// A starting point for rerunning the failed check on the kept candidate. It does not recreate
+/// `checkout.links` or `env.pass`, and says so in a trailing shell comment.
 fn repro(check: &Check, env: &BTreeMap<String, String>) -> String {
     let get = |name: &str| env.get(name).cloned().unwrap_or_default();
     let candidate = get("WHEELSDOWN_CANDIDATE");
@@ -123,7 +155,8 @@ fn repro(check: &Check, env: &BTreeMap<String, String>) -> String {
     format!(
         "git worktree add --detach {directory} {candidate} && cd {directory} && \
          WHEELSDOWN_BASE={} WHEELSDOWN_INTEGRATION_BASE={} WHEELSDOWN_TIP={} \
-         WHEELSDOWN_CANDIDATE={candidate} WHEELSDOWN_TARGET={} sh -c {}",
+         WHEELSDOWN_CANDIDATE={candidate} WHEELSDOWN_TARGET={} sh -c {}  \
+         # starting point: recreate checkout.links and set env.pass by hand",
         get("WHEELSDOWN_BASE"),
         get("WHEELSDOWN_INTEGRATION_BASE"),
         get("WHEELSDOWN_TIP"),
@@ -165,23 +198,42 @@ pub fn input_paths(config: &Config, main: &Path, home: Option<&str>) -> Vec<Path
     paths
 }
 
-/// Content digest of the inputs: file bytes; for directories, a sorted walk of
-/// relative path, size, mtime and mode. Missing paths are recorded as missing.
-pub fn fingerprint(paths: &[PathBuf]) -> Result<String> {
+/// Content digest of the inputs, or `None` when one cannot be observed (unknown coverage
+/// means the checks run). Files contribute their bytes; directories a sorted walk of relative
+/// path, size, mtime and mode. A symlink inside a walked directory that resolves inside it
+/// contributes its link text (the target is walked anyway); one that leaves it contributes
+/// its resolved target's path, size, mtime and mode; one that does not resolve makes the
+/// inputs unobservable. Missing paths are recorded as missing.
+pub fn fingerprint(paths: &[PathBuf]) -> Option<String> {
     let mut hasher = Sha256::new();
     for path in paths {
         hasher.update(path.to_string_lossy().as_bytes());
         hasher.update([0]);
         match fs::metadata(path) {
-            Err(_) => hasher.update(b"missing"),
-            Ok(meta) if meta.is_dir() => walk(path, path, &mut hasher)?,
-            Ok(_) => hasher.update(fs::read(path)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => hasher.update(b"missing"),
+            Err(_) => return None,
+            Ok(meta) if meta.is_dir() => {
+                let root = fs::canonicalize(path).ok()?;
+                walk(&root, &root, &mut hasher).ok()?;
+            }
+            Ok(_) => hasher.update(fs::read(path).ok()?),
         }
         hasher.update([0]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Some(format!("{:x}", hasher.finalize()))
 }
 
+fn metadata_line(name: &Path, meta: &fs::Metadata) -> String {
+    format!(
+        "{}\0{}\0{}\0{}\n",
+        name.to_string_lossy(),
+        meta.len(),
+        meta.mtime_nsec() + meta.mtime() * 1_000_000_000,
+        meta.mode()
+    )
+}
+
+/// `root` is canonical, so a resolved symlink target can be compared with it.
 fn walk(root: &Path, directory: &Path, hasher: &mut Sha256) -> Result<()> {
     let mut entries: Vec<PathBuf> = fs::read_dir(directory)?
         .map(|entry| entry.map(|entry| entry.path()))
@@ -190,14 +242,16 @@ fn walk(root: &Path, directory: &Path, hasher: &mut Sha256) -> Result<()> {
     for entry in entries {
         let meta = fs::symlink_metadata(&entry)?;
         let relative = entry.strip_prefix(root).unwrap_or(&entry);
-        let line = format!(
-            "{}\0{}\0{}\0{}\n",
-            relative.to_string_lossy(),
-            meta.len(),
-            meta.mtime_nsec() + meta.mtime() * 1_000_000_000,
-            meta.mode()
-        );
-        hasher.update(line.as_bytes());
+        hasher.update(metadata_line(relative, &meta).as_bytes());
+        if meta.is_symlink() {
+            hasher.update(fs::read_link(&entry)?.to_string_lossy().as_bytes());
+            let resolved = fs::canonicalize(&entry)?;
+            if !resolved.starts_with(root) {
+                let target = fs::metadata(&resolved)?;
+                hasher.update(metadata_line(&resolved, &target).as_bytes());
+            }
+            continue;
+        }
         if meta.is_dir() {
             walk(root, &entry, hasher)?;
         }

@@ -3,22 +3,37 @@
 use crate::admit::admission_config;
 use crate::repo::{Repo, local_git};
 use crate::report::CliError;
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
-/// First line after the shebang; identifies a hook wheelsdown wrote.
-const MARKER: &str = "# wheelsdown guard v1";
+/// Second line of the hook, with the writing wheelsdown's version. Our hook is recognised by
+/// its exact generated content, never by this line alone.
+const VERSION_PREFIX: &str = "# wheelsdown guard v1 (wheelsdown ";
+const TARGET_PREFIX: &str = "target='";
 
-fn hook_script(target: &str) -> String {
+/// A target that is plain data in shell source: `[A-Za-z0-9._/-]+`, no leading `-`, no `..`.
+fn plain_ref(target: &str) -> bool {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-');
+    !target.is_empty()
+        && target.chars().all(allowed)
+        && !target.starts_with('-')
+        && !target.contains("..")
+}
+
+/// The hook text. `target` must satisfy [`plain_ref`]; it is embedded single-quoted.
+fn hook_script(target: &str, version: &str) -> String {
     format!(
         r#"#!/bin/sh
-{MARKER}: refuses direct pushes to `{target}`; wheelsdown's own pushes set WHEELSDOWN_PUSH=1.
+{VERSION_PREFIX}{version})
+# Refuses direct pushes to the target; wheelsdown's own pushes set WHEELSDOWN_PUSH=1.
 # Installed by `wheelsdown guard install`; remove with `wheelsdown guard uninstall`.
+{TARGET_PREFIX}{target}'
 [ "$WHEELSDOWN_PUSH" = 1 ] && exit 0
 while read local_ref local_oid remote_ref remote_oid; do
-  if [ "$remote_ref" = "refs/heads/{target}" ]; then
-    echo "wheelsdown guard: direct push to {target} refused; land with: wheelsdown land <branch>" >&2
+  if [ "$remote_ref" = "refs/heads/$target" ]; then
+    echo "wheelsdown guard: direct push to $target refused; land with: wheelsdown land <branch>" >&2
     echo "  (to push anyway, once: WHEELSDOWN_PUSH=1 git push ...)" >&2
     exit 1
   fi
@@ -44,23 +59,70 @@ enum Installed {
     Foreign,
 }
 
-fn installed(path: &PathBuf) -> Installed {
-    let Ok(text) = fs::read_to_string(path) else {
-        if path.exists() {
-            return Installed::Foreign;
+/// Ours only when the file is byte for byte a hook some wheelsdown version generated.
+fn installed(path: &Path) -> Installed {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error)
+            if error.kind() == ErrorKind::NotFound && fs::symlink_metadata(path).is_err() =>
+        {
+            return Installed::Absent;
         }
-        return Installed::Absent;
+        Err(_) => return Installed::Foreign,
     };
-    if !text.contains(MARKER) {
-        return Installed::Foreign;
-    }
-    let target = text
-        .split("refs/heads/")
+    let mut lines = text.lines();
+    let version = lines
         .nth(1)
-        .and_then(|rest| rest.split('"').next())
-        .unwrap_or_default()
-        .to_string();
-    Installed::Ours(target)
+        .and_then(|line| line.strip_prefix(VERSION_PREFIX))
+        .and_then(|rest| rest.strip_suffix(')'));
+    let target = text
+        .lines()
+        .find_map(|line| line.strip_prefix(TARGET_PREFIX))
+        .and_then(|rest| rest.strip_suffix('\''));
+    match (version, target) {
+        (Some(version), Some(target))
+            if plain_ref(target) && hook_script(target, version) == text =>
+        {
+            Installed::Ours(target.to_string())
+        }
+        _ => Installed::Foreign,
+    }
+}
+
+fn install(path: &Path, target: &str) -> Result<(), CliError> {
+    if !plain_ref(target) {
+        return Err(CliError::new(
+            format!(
+                "the target `{target}` is not a plain branch name; refusing to write it into a hook"
+            ),
+            "use a target of letters, digits, `.`, `_`, `/` and `-` in wheelsdown.toml",
+        ));
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(anyhow::Error::from)?;
+    }
+    let mut file = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o755)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            return Err(CliError::new(
+                format!(
+                    "{} appeared while installing; leaving it alone",
+                    path.display()
+                ),
+                "inspect it, then run `wheelsdown guard install` again",
+            ));
+        }
+        Err(error) => return Err(anyhow::Error::from(error).into()),
+    };
+    let script = hook_script(target, env!("CARGO_PKG_VERSION"));
+    file.write_all(script.as_bytes())
+        .map_err(anyhow::Error::from)?;
+    Ok(())
 }
 
 pub fn guard(action: &str) -> Result<i32, CliError> {
@@ -73,12 +135,7 @@ pub fn guard(action: &str) -> Result<i32, CliError> {
             let git = local_git();
             let head = git.resolve(&repo.main, "HEAD")?.unwrap_or_default();
             let target = admission_config(&git, &repo, &head, false)?.target;
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(anyhow::Error::from)?;
-            }
-            fs::write(&path, hook_script(&target)).map_err(anyhow::Error::from)?;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-                .map_err(anyhow::Error::from)?;
+            install(&path, &target)?;
             println!("installed {shown}: direct pushes to `{target}` are refused");
             Ok(0)
         }

@@ -404,3 +404,110 @@ fn admission_and_configuration_errors_carry_a_fix() {
     assert_eq!(landed.code, 0, "{}", landed.stderr);
     assert!(fx.is_ancestor(&bootstrap, &fx.rev("main")));
 }
+
+#[test]
+fn a_receipt_is_keyed_by_the_inputs_the_checks_saw() {
+    let config = format!("{CHECKED}\n[receipts]\ninputs = [\"{{root}}/dep.txt\"]\n");
+    let fx = Fixture::new(Some(&config));
+    fx.branch("feature", "f.txt", "f\n");
+    let dep = fx.root.join("dep.txt");
+    fs::write(&dep, "A\n").unwrap();
+    // A dependency refresh during preparation: the first scratch checkout turns A into B.
+    let hook = fx.repo.join(".git/hooks/post-checkout");
+    let flip = fx.marker("flip");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\nif [ -f {flip} ]; then rm {flip}; echo B > {dep}; fi\n",
+            flip = flip.display(),
+            dep = dep.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fx.touch("flip");
+
+    let first = fx.run(&["land", "feature", "--check", "--json"]);
+    assert_eq!(first.code, 0, "{}", first.stderr);
+    assert_eq!(fs::read_to_string(&dep).unwrap(), "B\n");
+
+    // Back to A: the checks never saw A, so nothing may be reused.
+    fs::write(&dep, "A\n").unwrap();
+    let again = fx.run(&["land", "feature", "--check", "--json"]);
+    assert_eq!(again.code, 0, "{}", again.stderr);
+    assert_eq!(again.json["checks_reused"], false);
+
+    // B is what the first run checked: its receipt applies.
+    fs::write(&dep, "B\n").unwrap();
+    let reused = fx.run(&["land", "feature", "--check", "--json"]);
+    assert_eq!(reused.code, 0, "{}", reused.stderr);
+    assert_eq!(reused.field("reused_from"), first.field("id"));
+}
+
+#[test]
+fn a_moved_remote_with_a_new_policy_stops_until_resume() {
+    let fx = Fixture::new(Some(CHECKED));
+    let other = fx.root.join("other");
+    let other_path = other.to_string_lossy().to_string();
+    fx.git(
+        &fx.root,
+        &["clone", "-q", &fx.remote.to_string_lossy(), &other_path],
+    );
+    // The remote move adds a required check that fails.
+    let mut config = fs::read_to_string(other.join("wheelsdown.toml")).unwrap();
+    config.push_str("\n[[checks]]\nname = \"new\"\ncommand = \"exit 1\"\n");
+    fs::write(other.join("wheelsdown.toml"), config).unwrap();
+    fx.git(&other, &["commit", "-qam", "require a new check"]);
+    let late = fx.git(&other, &["rev-parse", "HEAD"]);
+    fx.script(&format!(
+        "echo run >> \"$0.runs\"
+         if [ ! -f \"$0.moved\" ]; then touch \"$0.moved\"; git -C {other_path} push -q origin main; fi"
+    ));
+    fx.branch("feature", "f.txt", "f\n");
+
+    let stopped = fx.run(&["land", "feature", "--json"]);
+    assert_eq!(stopped.code, 4, "{}", stopped.stderr);
+    assert_eq!(stopped.field("outcome"), "push_pending");
+    assert!(
+        stopped.field("message").contains("changed wheelsdown.toml"),
+        "{}",
+        stopped.field("message")
+    );
+    assert_eq!(
+        stopped.field("landed"),
+        fx.rev("main"),
+        "the local landing stays"
+    );
+    assert_eq!(fx.remote_main(), late);
+    let runs = || fs::read_to_string(fx.root.join("check.sh.runs")).unwrap();
+    assert_eq!(runs(), "run\n", "nothing ran on the merge");
+
+    // `resume` is the review: the retry runs under the new policy, whose check fails.
+    let resumed = fx.run(&["resume", stopped.field("id"), "--json"]);
+    assert_eq!(resumed.code, 4, "{}", resumed.stderr);
+    assert_eq!(resumed.json["failure"]["check"], "new");
+    assert_eq!(fx.remote_main(), late);
+}
+
+#[test]
+fn a_candidate_cannot_redirect_a_checkout_link() {
+    let config = format!("{CHECKED}\n[checkout]\nlinks = [\"frontend/node_modules\"]\n");
+    let fx = Fixture::new(Some(&config));
+    fs::create_dir_all(fx.repo.join("frontend/node_modules")).unwrap();
+    let outside = fx.root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fx.branch("feature", "f.txt", "f\n");
+    let worktree = fx.root.join("wt-feature");
+    std::os::unix::fs::symlink(&outside, worktree.join("frontend")).unwrap();
+    fx.git(&worktree, &["add", "frontend"]);
+    fx.git(&worktree, &["commit", "-qm", "frontend is a link"]);
+
+    let result = fx.run(&["land", "feature", "--check", "--json"]);
+    assert_eq!(result.code, 2, "{}", result.stderr);
+    assert!(
+        result.field("message").contains("frontend"),
+        "{}",
+        result.field("message")
+    );
+    assert!(fs::symlink_metadata(outside.join("node_modules")).is_err());
+}

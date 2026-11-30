@@ -17,6 +17,8 @@ mod advance;
 mod checking;
 mod cleanup;
 mod deliver;
+
+pub use deliver::single_push_url;
 mod integrate;
 mod receipt;
 
@@ -226,6 +228,7 @@ impl<'a> Job<'a> {
     }
 
     fn save(&mut self) -> Step<()> {
+        self.redact_record();
         self.ticket.updated_at = crate::now();
         let store = self.store;
         let ticket = &self.ticket;
@@ -234,7 +237,41 @@ impl<'a> Job<'a> {
     }
 
     fn log(&self, message: &str) {
+        let message = crate::redact::text(message, &self.secret_values());
         eprintln!("[{}] {}", self.ticket.id, message);
+    }
+
+    /// Values of the ticket's `env.pass` names: never printed or persisted.
+    fn secret_values(&self) -> Vec<&str> {
+        let names = self.ticket.all_pass_names();
+        self.secret
+            .iter()
+            .filter(|(name, _)| names.contains(name))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+
+    /// Replaces credentials in URLs and `env.pass` values in every text the record carries.
+    fn redact_record(&mut self) {
+        let secrets: Vec<String> = self.secret_values().into_iter().map(String::from).collect();
+        let secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
+        let clean = |text: &mut String| *text = crate::redact::text(text, &secrets);
+        let ticket = &mut self.ticket;
+        ticket.message.iter_mut().for_each(clean);
+        ticket.fix.iter_mut().for_each(clean);
+        if let Some(failure) = ticket.failure.as_mut() {
+            failure.last_lines.iter_mut().for_each(clean);
+            clean(&mut failure.repro);
+        }
+        if let Some(report) = ticket.cleanup.as_mut() {
+            for resource in [
+                &mut report.worktree,
+                &mut report.branch,
+                &mut report.remote_branch,
+            ] {
+                clean(&mut resource.reason);
+            }
+        }
     }
 
     /// Writes the terminal (or parked) record and releases what only a live ticket needs.
@@ -300,21 +337,34 @@ impl<'a> Job<'a> {
                 .map_or("needs resume".to_string(), |o| format!("{o:?}")),
             self.ticket.message.clone().unwrap_or_default()
         ));
-        // Release first: an observer that sees the terminal record finds nothing left behind.
-        // A crash in between leaves a non-terminal ticket that recovery re-observes.
-        if self.ticket.state == State::Done {
-            self.release();
+        // Refs go first: an observer that sees the terminal record finds none left behind,
+        // and a crash in between leaves a non-terminal ticket that recovery re-observes. The
+        // sidecar goes only after the terminal record is saved, so a crash never turns a
+        // finished effect into `needs_resume`; the next worker sweeps a sidecar left behind.
+        let done = self.ticket.state == State::Done;
+        if done {
+            self.release_refs();
         }
-        self.save().map_err(halt_to_error)?;
+        self.redact_record();
+        self.ticket.updated_at = crate::now();
+        let store = self.store;
+        let ticket = &self.ticket;
+        // One queue-lock section, so a `resume` cannot write a fresh sidecar in between.
+        store.with_queue_lock(|| {
+            store.save(ticket)?;
+            if done {
+                store.remove_sidecar(&ticket.id);
+            }
+            Ok(())
+        })?;
         Ok(())
     }
 
-    fn release(&self) {
+    fn release_refs(&self) {
         let cwd = &self.repo.common;
         let ticket_ref = format!("refs/wheelsdown/tickets/{}", self.ticket.id);
         let _ = self.git.raw(cwd, &["update-ref", "-d", &ticket_ref]);
         let _ = self.git.raw(cwd, &["update-ref", "-d", &self.fetch_ref()]);
-        self.store.remove_sidecar(&self.ticket.id);
         let _ = prune_candidates(self.store, &self.git, cwd);
     }
 }

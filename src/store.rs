@@ -10,7 +10,7 @@ use rustix::io::{FdFlags, fcntl_setfd};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -32,10 +32,11 @@ pub struct Store {
 }
 
 impl Store {
+    /// Opens the state directory, creating it private to the user (tickets, receipts and check
+    /// logs may describe the repository and its checks' output).
     pub fn open(root: PathBuf) -> Result<Store> {
-        for directory in ["tickets", "logs"] {
-            fs::create_dir_all(root.join(directory))
-                .with_context(|| format!("cannot create {}", root.join(directory).display()))?;
+        for directory in [root.clone(), root.join("tickets"), root.join("logs")] {
+            private_dir(&directory)?;
         }
         Ok(Store { root })
     }
@@ -102,9 +103,9 @@ impl Store {
 
     pub fn write_receipt(&self, receipt: &Receipt) -> Result<()> {
         let directory = self.root.join("receipts");
-        fs::create_dir_all(&directory)?;
+        private_dir(&directory)?;
         let path = directory.join(format!("{}.json", receipt.digest));
-        write_atomic(&path, &serde_json::to_vec_pretty(receipt)?, 0o644)
+        write_atomic(&path, &serde_json::to_vec_pretty(receipt)?, 0o600)
     }
 
     /// Process ids with `run.lock` open (the worker and any child or orphan holding it).
@@ -161,7 +162,7 @@ impl Store {
     pub fn save(&self, ticket: &Ticket) -> Result<()> {
         let path = self.root.join("tickets").join(ticket.file_name());
         let bytes = serde_json::to_vec_pretty(ticket)?;
-        write_atomic(&path, &bytes, 0o644)
+        write_atomic(&path, &bytes, 0o600)
     }
 
     fn sidecar_path(&self, id: &str) -> PathBuf {
@@ -183,6 +184,24 @@ impl Store {
 
     pub fn remove_sidecar(&self, id: &str) {
         let _ = fs::remove_file(self.sidecar_path(id));
+    }
+
+    /// Removes sidecars left by a worker that stopped between a ticket's terminal record and
+    /// the sidecar's removal.
+    pub fn remove_finished_sidecars(&self) -> Result<()> {
+        for ticket in self.list()? {
+            if ticket.is_terminal() {
+                self.remove_sidecar(&ticket.id);
+            }
+        }
+        Ok(())
+    }
+
+    /// A per-ticket log directory, private to the user.
+    pub fn ticket_logs(&self, id: &str) -> Result<PathBuf> {
+        let directory = self.logs().join(id);
+        private_dir(&directory)?;
+        Ok(directory)
     }
 }
 
@@ -210,6 +229,30 @@ pub fn without_run_lock_inheritance<T>(operation: impl FnOnce() -> T) -> T {
         let _ = fcntl_setfd(file, FdFlags::empty());
     }
     result
+}
+
+/// Creates `directory` (and parents) and makes it `0700`.
+fn private_dir(directory: &Path) -> Result<()> {
+    fs::create_dir_all(directory)
+        .with_context(|| format!("cannot create {}", directory.display()))?;
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("cannot make {} private", directory.display()))
+}
+
+/// Opens (creating) a log file for appending, private to the user.
+pub fn private_log(path: &Path, truncate: bool) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).mode(0o600);
+    if truncate {
+        options.write(true).truncate(true);
+    } else {
+        options.append(true);
+    }
+    let file = options
+        .open(path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    Ok(file)
 }
 
 fn lock_file(path: &Path) -> Result<File> {

@@ -71,8 +71,15 @@ mv -f "$INSTALL_DIR/wheelsdown.new" "$INSTALL_DIR/wheelsdown"
 printf 'Installed %s/wheelsdown\n' "$INSTALL_DIR"
 
 if [ "$WANT_WT_LAND" -eq 1 ]; then
-    ln -sf wheelsdown "$INSTALL_DIR/wt-land"
-    printf 'Linked %s/wt-land -> wheelsdown\n' "$INSTALL_DIR"
+    LINK="$INSTALL_DIR/wt-land"
+    if [ -L "$LINK" ] && [ "$(readlink "$LINK")" = wheelsdown ]; then
+        printf '%s already links to wheelsdown\n' "$LINK"
+    elif [ -e "$LINK" ] || [ -L "$LINK" ]; then
+        printf 'Not linking: %s exists and is not our wheelsdown link; move it away and rerun to add it.\n' "$LINK" >&2
+    else
+        ln -s wheelsdown "$LINK"
+        printf 'Linked %s -> wheelsdown\n' "$LINK"
+    fi
 fi
 
 case ":$PATH:" in

@@ -37,7 +37,7 @@ CI additionally uses `--locked`. Keep the pinned formatter and lint settings; do
 - Never use `--force` or `-D` on user refs. The only forced operation is the leased delete of the landed remote branch.
 - Move refs with an expected old value (compare-and-swap). Journal intent before an effect and observe Git after a failure instead of trusting a label.
 - Cleanup removes only what is provably safe: when in doubt, keep and report why.
-- Checks run with an allowlisted environment. Do not persist secrets in tickets, receipts or logs.
+- Checks run with an allowlisted environment. Do not persist secrets in tickets, receipts or logs: route printed or saved text through `redact` (URL credentials, `env.pass` values) and keep state files `0600` in a `0700` directory.
 
 ## Landing changes to wheelsdown
 

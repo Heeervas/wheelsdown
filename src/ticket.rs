@@ -172,23 +172,45 @@ pub struct Ticket {
     pub fix: Option<String>,
     pub checks_reused_from: Option<String>,
     pub cleanup: Option<CleanupReport>,
-    /// Receipt key of the current integration, computed before merging.
+    /// Receipt key of the inputs the checks last saw (or of the receipt reused).
     #[serde(default)]
     pub receipt_key: Option<String>,
     /// Exact resources cleanup decided to remove, journaled before removing any of them.
     #[serde(default)]
     pub cleanup_plan: Option<CleanupPlan>,
+    /// `env.pass` names the target's config started to need after admission; `resume`
+    /// captures them from the caller and refuses without them.
+    #[serde(default)]
+    pub added_pass_names: Vec<String>,
+    /// The moved remote tip whose changed wheelsdown.toml stopped the push retry. An explicit
+    /// `resume` is the review: a retry onto this same tip then runs under its config.
+    #[serde(default)]
+    pub policy_review: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct CleanupPlan {
     pub worktree: Option<String>,
     pub worktree_head: Option<String>,
+    /// The worktree's administrative directory (`.git` file target).
+    #[serde(default)]
+    pub worktree_gitdir: Option<String>,
     pub branch: Option<String>,
     pub remote_branch: Option<String>,
 }
 
 impl Ticket {
+    /// Every `env.pass` name the ticket's checks may need.
+    pub fn all_pass_names(&self) -> Vec<String> {
+        let mut names = self.pass_names.clone();
+        for name in &self.added_pass_names {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        names
+    }
+
     /// Same intent means a resubmission attaches instead of queueing a duplicate.
     pub fn same_intent(&self, other: &Ticket) -> bool {
         self.branch == other.branch

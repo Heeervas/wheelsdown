@@ -30,7 +30,7 @@ Without `<branch>`, `land` uses the current branch. Add `--note "<why>"` to name
 
 ## Workflow
 
-1. Commit your work. Run `wheelsdown land <branch> --check --json` when a reviewer needs evidence: it runs the real checks on the real candidate and the result is reused by the later `land`.
+1. Commit your work. Run `wheelsdown land <branch> --check --json` when a reviewer needs evidence: it runs the real checks on the real candidate, and the later `land` can reuse the result when nothing it depends on changed (a flaky pass or changed inputs run the checks again).
 2. Run `wheelsdown land <branch> --json`. The ticket id and a `wheelsdown wait <id>` command are printed on stderr immediately.
 3. Read the JSON object on stdout. Report the outcome, the ticket id and, on failure, the failing check and its log path. Do not paraphrase a failure as success.
 
@@ -46,11 +46,11 @@ Your shell call may be killed while the land is running. Killing the CLI never s
 | 1 | Refused: conflict, failed checks, or diverged target | Read the JSON `failure` and `fix`. Fix on your branch, commit, land again. A conflict needs a merge or rebase of the target into your branch. |
 | 2 | Usage, config or local error | Read `fix`. A missing `wheelsdown.toml` on the target means run `wheelsdown init`, commit it on the target through the owner, then land. Ask rather than using `--bootstrap`. |
 | 3 | Pending: the observer detached, or the ticket waits for resume | Run the command in the JSON `again` field (`wheelsdown wait <id>`, or `wheelsdown resume <id>`). |
-| 4 | Landed locally, push pending | The target has your work but the remote does not. Run `wheelsdown resume <id>`. Do not push by hand. |
+| 4 | Landed locally, delivery not proven | The local target has your work; wheelsdown could not prove the remote has it (it may or may not). Run `wheelsdown resume <id>`, which reads the remote back first. Do not push by hand. If the message says the remote changed `wheelsdown.toml`, report it: resuming runs the new checks. |
 
 ## Worktrees
 
-Cleanup retires your worktree, local branch and remote branch together after a verified landing, and only when nothing uses them. While you still work in the worktree, pass `--keep`, and land without it at the end, or run `wheelsdown cleanup <id>` later. A shell or editor whose working directory is inside the worktree counts as use, so landing from inside it usually keeps it; run `wheelsdown cleanup <id>` from elsewhere when you are done. If cleanup reports `kept` with a reason, that is safe behaviour, not a failure: leave the resources alone and report the reason. If you start a fresh task, create a new branch and worktree rather than reusing a landed one.
+Cleanup decides on your worktree, local branch and remote branch together after a verified landing: all three are removed only when all are provably safe and nothing uses them. Removal is a sequence of Git steps, not atomic; `wheelsdown cleanup <id>` finishes an interrupted one and keeps anything that changed since. While you still work in the worktree, pass `--keep`, and land without it at the end, or run `wheelsdown cleanup <id>` later. A shell or editor whose working directory is inside the worktree counts as use, so landing from inside it usually keeps it; run `wheelsdown cleanup <id>` from elsewhere when you are done. If cleanup reports `kept` with a reason, that is safe behaviour, not a failure: leave the resources alone and report the reason. If you start a fresh task, create a new branch and worktree rather than reusing a landed one.
 
 ## Reading results
 

@@ -29,14 +29,16 @@ impl Job<'_> {
     pub(super) fn check_once(&mut self) -> Step<Option<String>> {
         self.set_phase(Phase::Checking)?;
         let config = self.config().clone();
-        let home = self.ticket.env.get("HOME").map(String::as_str);
-        let inputs = checks::input_paths(&config, &self.repo.main, home);
         if let Some(drift) = self.scratch_drift()? {
             return Ok(Some(drift));
         }
-        let before = checks::fingerprint(&inputs)?;
+        // The inputs the checks see; a receipt is keyed by exactly these.
+        let before = self.input_fingerprint();
+        self.ticket.receipt_key = before
+            .as_deref()
+            .and_then(|inputs| self.receipt_key(inputs));
         let env = checks::check_environment(&self.ticket, &config, &self.secret);
-        let logs = self.store.logs().join(&self.ticket.id);
+        let logs = self.store.ticket_logs(&self.ticket.id)?;
         match checks::run_all(&config, &self.repo.scratch(), &env, &logs)? {
             Verdict::Failed(failure) => {
                 let mut message = format!("check `{}` failed", failure.check);
@@ -54,7 +56,7 @@ impl Job<'_> {
         if let Some(drift) = self.scratch_drift()? {
             return Ok(Some(drift));
         }
-        if checks::fingerprint(&inputs)? != before {
+        if self.input_fingerprint() != before {
             return Ok(Some(
                 "check inputs changed while the checks ran".to_string(),
             ));

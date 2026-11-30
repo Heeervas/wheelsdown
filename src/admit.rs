@@ -83,6 +83,12 @@ pub fn land(args: &LandArgs) -> Result<i32, CliError> {
             "land a feature branch, not the target itself",
         ));
     }
+    if let Some(remote) = &config.remote {
+        let checked = crate::pipeline::single_push_url(&git, &repo.common, remote)?;
+        if let Err((message, fix)) = checked {
+            return Err(CliError::new(message, fix));
+        }
+    }
     let frozen = envs::freeze(&config.env.pass);
     let proposal = Ticket {
         version: TICKET_VERSION,
@@ -124,6 +130,8 @@ pub fn land(args: &LandArgs) -> Result<i32, CliError> {
         cleanup: None,
         receipt_key: None,
         cleanup_plan: None,
+        added_pass_names: Vec::new(),
+        policy_review: None,
     };
     let (ticket, attached) =
         store.with_queue_lock(|| admit(&store, &git, &repo, proposal, &frozen.secret))?;
@@ -170,6 +178,23 @@ pub fn requeue(id: &str, again: Again, args: &ObserveArgs) -> Result<i32, CliErr
     let cwd = std::env::current_dir().map_err(anyhow::Error::from)?;
     let repo = Repo::discover(&cwd)?;
     let store = Store::open(repo.state())?;
+    if let Ok(recorded) = store.find(id) {
+        let absent: Vec<&str> = recorded
+            .added_pass_names
+            .iter()
+            .filter(|name| std::env::var_os(name).is_none())
+            .map(String::as_str)
+            .collect();
+        if again == Again::Resume && !absent.is_empty() {
+            return Err(CliError::new(
+                format!(
+                    "ticket {id} now needs env.pass names this shell does not have: {}",
+                    absent.join(", ")
+                ),
+                format!("export them, then run `wheelsdown resume {id}` again"),
+            ));
+        }
+    }
     let ticket = store
         .with_queue_lock(|| prepare_requeue(&store, id, again))
         .map_err(|error| {
@@ -216,9 +241,11 @@ fn prepare_requeue(store: &Store, id: &str, again: Again) -> anyhow::Result<Opti
         ticket.keep = false;
     }
     // The resumer's environment supplies values that were never persisted.
-    let frozen = envs::freeze(&ticket.pass_names);
+    let frozen = envs::freeze(&ticket.all_pass_names());
     ticket.sidecar = frozen.secret.keys().cloned().collect();
-    if !frozen.secret.is_empty() {
+    if frozen.secret.is_empty() {
+        store.remove_sidecar(&ticket.id);
+    } else {
         store.write_sidecar(&ticket.id, &frozen.secret)?;
     }
     ticket.state = State::Queued;

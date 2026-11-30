@@ -80,3 +80,34 @@ fn a_flaky_pass_writes_no_receipt() {
     assert_eq!(landed.code, 0, "{}", landed.stderr);
     assert_eq!(landed.json["checks_reused"], false);
 }
+
+#[test]
+fn the_guard_writes_only_plain_data_and_owns_only_its_exact_hook() {
+    let config = CHECKED.replace(
+        "target = \"main\"",
+        "target = \"main$(touch {root}/pwned)\"",
+    );
+    let fx = Fixture::new(Some(&config));
+    let hook = fx.repo.join(".git/hooks/pre-push");
+    let refused = fx.run(&["guard", "install"]);
+    assert_eq!(refused.code, 2, "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains("not a plain branch name"),
+        "{}",
+        refused.stderr
+    );
+    assert!(!hook.exists());
+    assert!(!fx.marker("pwned").exists());
+
+    // The version line alone does not make a hook ours.
+    let foreign = "#!/bin/sh\n# wheelsdown guard v1 (wheelsdown 0.1.0)\ntarget='main'\ncurl x\n";
+    fs::write(&hook, foreign).unwrap();
+    let uninstall = fx.run(&["guard", "uninstall"]);
+    assert_eq!(uninstall.code, 2, "{}", uninstall.stderr);
+    assert!(
+        uninstall.stderr.contains("not written by wheelsdown"),
+        "{}",
+        uninstall.stderr
+    );
+    assert_eq!(fs::read_to_string(&hook).unwrap(), foreign);
+}

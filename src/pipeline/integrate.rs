@@ -18,7 +18,11 @@ impl Job<'_> {
         self.ticket.comparison_base.get_or_insert(local.clone());
         self.ticket.expected_local = Some(local.clone());
         let remote_tip = match self.ticket.remote.clone() {
-            Some(remote) => self.fetch_target(&remote)?,
+            Some(remote) => {
+                // Before any advance: delivery is provable only at a single endpoint.
+                self.push_url()?;
+                self.fetch_target(&remote)?
+            }
             None => None,
         };
         self.ticket.remote_base = remote_tip.clone();
@@ -26,22 +30,43 @@ impl Job<'_> {
         self.ticket.integration_base = Some(base.clone());
         self.load_config(&base)?;
         self.ticket.checks_reused_from = None;
-        self.ticket.receipt_key = self.receipt_key();
-        if let Some((candidate, from)) = self.reusable_candidate(&base)? {
-            scratch::reset(&self.git, self.repo, &candidate, &self.links())?;
-            self.log(&format!("checks reused from {from}"));
-            self.ticket.checks_reused_from = Some(from);
-            self.ticket.candidate = Some(candidate.clone());
-            self.keep_candidate(&candidate)?;
-            self.save()?;
+        self.ticket.receipt_key = None;
+        if self.restore_receipt(&base)? {
             return Ok(());
         }
-        scratch::reset(&self.git, self.repo, &base, &self.links())?;
+        self.reset_scratch(&base)?;
         let candidate = self.merge_pinned(&base)?;
         self.keep_candidate(&candidate)?;
         self.ticket.candidate = Some(candidate);
         self.save()?;
         Ok(())
+    }
+
+    /// Restores the candidate of a matching receipt into the scratch. The reuse stands only if
+    /// the scratch is then exactly that candidate and the inputs still match the key.
+    fn restore_receipt(&mut self, base: &str) -> Step<bool> {
+        let observed = self.input_fingerprint();
+        let Some(key) = observed
+            .as_deref()
+            .and_then(|inputs| self.receipt_key(inputs))
+        else {
+            return Ok(false);
+        };
+        let Some((candidate, from)) = self.reusable_candidate(&key, base)? else {
+            return Ok(false);
+        };
+        self.reset_scratch(&candidate)?;
+        self.ticket.candidate = Some(candidate.clone());
+        if self.scratch_drift()?.is_some() || self.input_fingerprint() != observed {
+            self.log("receipt inputs changed while restoring its candidate; running the checks");
+            return Ok(false);
+        }
+        self.log(&format!("checks reused from {from}"));
+        self.ticket.receipt_key = Some(key);
+        self.ticket.checks_reused_from = Some(from);
+        self.keep_candidate(&candidate)?;
+        self.save()?;
+        Ok(true)
     }
 
     /// Fetches the exact target ref into a private ref, without tags or tracking-ref updates.
@@ -172,23 +197,33 @@ impl Job<'_> {
                 "submit the land again",
             ));
         }
-        let missing: Vec<&String> = config
-            .env
-            .pass
-            .iter()
-            .filter(|name| !self.ticket.pass_names.contains(name))
-            .collect();
-        if !missing.is_empty() {
-            let names: Vec<&str> = missing.iter().map(|name| name.as_str()).collect();
+        if let Some(names) = self.journal_new_pass_names(&config) {
             return Err(Halt::Park(format!(
-                "the target's checks need env.pass names not frozen at admission ({}); \
+                "the target's checks need env.pass names not frozen at admission ({names}); \
                  run `wheelsdown resume {}` from a shell that has them",
-                names.join(", "),
                 self.ticket.id
             )));
         }
         self.config = Some(config);
         Ok(())
+    }
+
+    /// Records `env.pass` names `config` needs beyond those frozen for this ticket, so that
+    /// `resume` captures them; returns them comma-separated, or `None` when there are none.
+    pub(super) fn journal_new_pass_names(&mut self, config: &Config) -> Option<String> {
+        let known = self.ticket.all_pass_names();
+        let missing: Vec<String> = config
+            .env
+            .pass
+            .iter()
+            .filter(|name| !known.contains(name))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return None;
+        }
+        self.ticket.added_pass_names.extend(missing.iter().cloned());
+        Some(missing.join(", "))
     }
 
     pub(super) fn config(&self) -> &Config {
@@ -199,6 +234,12 @@ impl Job<'_> {
         self.config().checkout.links.clone()
     }
 
+    /// Resets the scratch worktree to exactly `commit`, with the configured links.
+    pub(super) fn reset_scratch(&self, commit: &str) -> Step<()> {
+        scratch::reset(&self.git, self.repo, commit, &self.links())?;
+        Ok(())
+    }
+
     /// Fast-forwards to the pinned commit when possible, else merges it in the scratch.
     pub(super) fn merge_pinned(&mut self, base: &str) -> Step<String> {
         let pinned = self.ticket.pinned.clone();
@@ -207,7 +248,7 @@ impl Job<'_> {
             return Ok(base.to_string());
         }
         if self.git.is_ancestor(&cwd, base, &pinned)? {
-            scratch::reset(&self.git, self.repo, &pinned, &self.links())?;
+            self.reset_scratch(&pinned)?;
             return Ok(pinned);
         }
         let message = match self.ticket.note.as_deref().map(str::trim) {

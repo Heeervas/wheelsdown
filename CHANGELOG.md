@@ -12,3 +12,4 @@ First release. Linux only.
 - Journaled tickets with recovery from Git state: `wait`, `resume`, `cleanup`, `status`.
 - `init`, `guard install|uninstall|status`, `skill`, and a `wt-land` entry point for Worktrunk.
 - JSON output (usage errors included) and stable exit codes (0 to 4).
+- Hardening before release: receipts keyed by the inputs the checks saw; a push retry onto a changed `wheelsdown.toml` stops for review; one push URL per remote; cleanup keeps hidden index edits and enforces its journal; bounded pipe drain and no surviving check processes; `checkout.links` confined to the scratch; a data-only guard hook; credentials redacted and private state files.

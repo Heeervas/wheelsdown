@@ -1,6 +1,8 @@
-//! Receipts: a passing check result keyed by everything that could change it. The key is
-//! computed before merging, so a later ticket with the same intent restores the exact checked
-//! commit instead of re-merging (a regenerated merge commit would never match).
+//! Receipts: a passing check result keyed by everything that could change it. The stored key
+//! uses the inputs observed in the prepared scratch right before the checks ran. A later
+//! ticket with the same intent looks the key up before merging, restores the exact checked
+//! commit (a regenerated merge commit would never match), and re-observes the inputs after
+//! restoring: they must still match the key.
 
 use super::*;
 use crate::store::Receipt;
@@ -16,13 +18,17 @@ fn digest(text: &str) -> String {
 }
 
 impl Job<'_> {
-    /// The receipt key for the current integration, or `None` when an input cannot be
-    /// observed (unknown coverage means the checks run).
-    pub(super) fn receipt_key(&self) -> Option<String> {
-        let config = self.config();
+    /// The digest of the check inputs now, or `None` when one cannot be observed.
+    pub(super) fn input_fingerprint(&self) -> Option<String> {
         let home = self.ticket.env.get("HOME").map(String::as_str);
-        let inputs = checks::input_paths(config, &self.repo.main, home);
-        let fingerprint = checks::fingerprint(&inputs).ok()?;
+        let inputs = checks::input_paths(self.config(), &self.repo.main, home);
+        checks::fingerprint(&inputs)
+    }
+
+    /// The receipt key for the current integration with inputs `fingerprint`, or `None` when
+    /// part of the environment cannot be observed (unknown coverage means the checks run).
+    pub(super) fn receipt_key(&self, fingerprint: &str) -> Option<String> {
+        let config = self.config();
         let git_version = self.git.run(&self.repo.common, &["--version"]).ok()?;
         let shell = std::fs::canonicalize("/bin/sh").ok()?;
         // `env.pass` values may be secret: only their digests enter the key.
@@ -61,10 +67,11 @@ impl Job<'_> {
 
     /// The candidate a matching receipt passed on, re-validated: its ref still points at it
     /// and it contains both the integration base and the pinned commit.
-    pub(super) fn reusable_candidate(&self, base: &str) -> Step<Option<(String, String)>> {
-        let Some(key) = self.ticket.receipt_key.as_deref() else {
-            return Ok(None);
-        };
+    pub(super) fn reusable_candidate(
+        &self,
+        key: &str,
+        base: &str,
+    ) -> Step<Option<(String, String)>> {
         let Some(receipt) = self.store.receipt(key) else {
             return Ok(None);
         };
