@@ -76,6 +76,30 @@ impl Store {
         serde_json::from_slice(&bytes).ok()
     }
 
+    /// Every readable receipt (unreadable files are left alone).
+    pub fn receipts(&self) -> Result<Vec<Receipt>> {
+        let directory = self.root.join("receipts");
+        let Ok(entries) = fs::read_dir(&directory) else {
+            return Ok(Vec::new());
+        };
+        let mut receipts = Vec::new();
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(receipt) = serde_json::from_slice(&fs::read(&path)?) {
+                receipts.push(receipt);
+            }
+        }
+        Ok(receipts)
+    }
+
+    pub fn remove_receipt(&self, digest: &str) -> Result<()> {
+        let path = self.root.join("receipts").join(format!("{digest}.json"));
+        fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))
+    }
+
     pub fn write_receipt(&self, receipt: &Receipt) -> Result<()> {
         let directory = self.root.join("receipts");
         fs::create_dir_all(&directory)?;

@@ -8,6 +8,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 const RECEIPT_VERSION: u32 = 1;
+/// Receipts kept, newest first, besides any a pending ticket still uses.
+const KEEP_RECEIPTS: usize = 50;
 
 fn digest(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
@@ -101,6 +103,36 @@ impl Job<'_> {
             ticket: self.ticket.id.clone(),
             created_at: crate::now(),
         })?;
+        if let Err(error) = self.prune_receipts() {
+            self.log(&format!("receipt pruning skipped: {error:#}"));
+        }
+        Ok(())
+    }
+
+    /// Keeps the newest receipts and any a pending ticket may still reuse; removes the rest
+    /// with their refs.
+    fn prune_receipts(&self) -> anyhow::Result<()> {
+        let mut receipts = self.store.receipts()?;
+        if receipts.len() <= KEEP_RECEIPTS {
+            return Ok(());
+        }
+        let pending: Vec<String> = self
+            .store
+            .list()?
+            .into_iter()
+            .filter(|ticket| !ticket.is_terminal())
+            .filter_map(|ticket| ticket.receipt_key)
+            .collect();
+        receipts.sort_by_key(|receipt| std::cmp::Reverse(receipt.created_at));
+        for receipt in receipts.into_iter().skip(KEEP_RECEIPTS) {
+            if pending.contains(&receipt.digest) {
+                continue;
+            }
+            let name = Self::receipt_ref(&receipt.digest);
+            self.git
+                .run(&self.repo.common, &["update-ref", "-d", &name])?;
+            self.store.remove_receipt(&receipt.digest)?;
+        }
         Ok(())
     }
 }

@@ -7,6 +7,8 @@ description = "A local, account-free landing queue for Git"
 repository = "https://github.com/Heeervas/wheelsdown"
 readme = "README.md"
 rust-version = "1.89"
+keywords = ["git", "merge-queue", "worktree", "cli", "agents"]
+categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 anyhow = "1"

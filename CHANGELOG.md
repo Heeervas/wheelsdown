@@ -11,4 +11,4 @@ First release. Linux only.
 - Guarded cleanup of the branch's worktree, local branch and remote branch, or keep all three (`--keep`).
 - Journaled tickets with recovery from Git state: `wait`, `resume`, `cleanup`, `status`.
 - `init`, `guard install|uninstall|status`, `skill`, and a `wt-land` entry point for Worktrunk.
-- JSON output and stable exit codes (0 to 4).
+- JSON output (usage errors included) and stable exit codes (0 to 4).

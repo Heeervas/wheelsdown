@@ -26,7 +26,7 @@ wheelsdown cleanup <id>                   # finish cleanup of a verified landing
 wheelsdown status --json                  # queue, lock holder, recent results
 ```
 
-Without `<branch>`, `land` uses the current branch. Add `--note "<why>"` to name the merge commit.
+Without `<branch>`, `land` uses the current branch. Add `--note "<why>"` to name the merge commit. `wait`, `resume` and `cleanup` take `--json` too.
 
 ## Workflow
 
@@ -45,13 +45,13 @@ Your shell call may be killed while the land is running. Killing the CLI never s
 | 0 | Landed (or checks passed with `--check`) | Done. Report it. |
 | 1 | Refused: conflict, failed checks, or diverged target | Read the JSON `failure` and `fix`. Fix on your branch, commit, land again. A conflict needs a merge or rebase of the target into your branch. |
 | 2 | Usage, config or local error | Read `fix`. A missing `wheelsdown.toml` on the target means run `wheelsdown init`, commit it on the target through the owner, then land. Ask rather than using `--bootstrap`. |
-| 3 | Pending: the observer detached | Run `wheelsdown wait <id>`. |
+| 3 | Pending: the observer detached, or the ticket waits for resume | Run the command in the JSON `again` field (`wheelsdown wait <id>`, or `wheelsdown resume <id>`). |
 | 4 | Landed locally, push pending | The target has your work but the remote does not. Run `wheelsdown resume <id>`. Do not push by hand. |
 
 ## Worktrees
 
-Cleanup retires your worktree, local branch and remote branch together after a verified landing, and only when nothing uses them. While you still work in the worktree, pass `--keep`, and land without it at the end, or run `wheelsdown cleanup <id>` later. If cleanup reports `kept` with a reason, that is safe behaviour, not a failure: leave the resources alone and report the reason. If you start a fresh task, create a new branch and worktree rather than reusing a landed one.
+Cleanup retires your worktree, local branch and remote branch together after a verified landing, and only when nothing uses them. While you still work in the worktree, pass `--keep`, and land without it at the end, or run `wheelsdown cleanup <id>` later. A shell or editor whose working directory is inside the worktree counts as use, so landing from inside it usually keeps it; run `wheelsdown cleanup <id>` from elsewhere when you are done. If cleanup reports `kept` with a reason, that is safe behaviour, not a failure: leave the resources alone and report the reason. If you start a fresh task, create a new branch and worktree rather than reusing a landed one.
 
 ## Reading results
 
-The JSON result carries the ticket id, mode, outcome, the pinned and landed commit ids, whether checks were reused from an earlier ticket, a per-resource cleanup report (`removed`, `kept` or `absent`, with reasons) and, on failure, the failing check, its exit code, the last lines of output, the log path and a repro command. Quote these rather than guessing.
+The JSON result carries the ticket id, mode, outcome, the pinned and landed commit ids, whether checks were reused from an earlier ticket, a per-resource cleanup report (`removed`, `kept` or `absent`, with reasons) and, on failure, the failing check, its exit code, the last lines of output, the log path and a repro command. Non-final results carry an `again` command to continue. Quote these rather than guessing.

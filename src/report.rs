@@ -36,6 +36,7 @@ pub fn print_error(error: &CliError, as_json: bool) -> i32 {
     if as_json {
         let object = json!({
             "outcome": "error",
+            "error": error.message,
             "message": error.message,
             "fix": error.fix,
         });

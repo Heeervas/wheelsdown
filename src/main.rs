@@ -5,6 +5,8 @@ mod checks;
 mod config;
 mod envs;
 mod git;
+mod guard;
+mod init;
 mod pipeline;
 mod proc;
 mod repo;
@@ -80,11 +82,41 @@ pub fn now() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
-fn not_yet(name: &str) -> Result<i32, CliError> {
-    Err(CliError::new(
-        format!("`wheelsdown {name}` is not available in this build"),
-        "use `wheelsdown status` and the Git commands printed with the ticket",
-    ))
+/// The agent skill shipped with this release.
+const SKILL: &str = include_str!("../skills/wheelsdown/SKILL.md");
+
+/// Invoked as `wt-land` (Worktrunk's `wt land`), the binary behaves as `wheelsdown land`.
+fn arguments() -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let invoked_as = args
+        .first()
+        .and_then(|first| std::path::Path::new(first).file_name())
+        .map(|name| name.to_string_lossy().to_string());
+    if invoked_as.as_deref() == Some("wt-land") {
+        args[0] = "wheelsdown".into();
+        args.insert(1, "land".into());
+    }
+    args
+}
+
+/// Usage errors: clap's text, or one JSON object when `--json` was asked for.
+fn usage_error(error: clap::Error, args: &[std::ffi::OsString]) -> ! {
+    let informational = matches!(
+        error.kind(),
+        clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+    );
+    let wants_json = args.iter().any(|arg| arg == "--json");
+    if informational || !wants_json {
+        error.exit();
+    }
+    let message = error.to_string();
+    let first_line = message.lines().next().unwrap_or_default();
+    let summary = first_line.trim_start_matches("error: ").to_string();
+    let fix = CliError::new(
+        summary,
+        "run `wheelsdown --help` for the commands and options",
+    );
+    std::process::exit(report::print_error(&fix, true));
 }
 
 /// Background processes have no observer: report to their log and exit.
@@ -97,7 +129,11 @@ fn exit_background(outcome: anyhow::Result<()>) -> ! {
 }
 
 fn main() {
-    let cli = Cli::parse();
+    let args = arguments();
+    let cli = match Cli::try_parse_from(&args) {
+        Ok(cli) => cli,
+        Err(error) => usage_error(error, &args),
+    };
     let (result, as_json) = match &cli.command {
         Command::Land(args) => (admit::land(args), args.observe.json),
         Command::Wait { id, observe } => (admit::wait(id, observe), observe.json),
@@ -110,9 +146,12 @@ fn main() {
             observe.json,
         ),
         Command::Status { json, limit } => (status::status(*json, *limit), *json),
-        Command::Init => (not_yet("init"), false),
-        Command::Guard { .. } => (not_yet("guard"), false),
-        Command::Skill => (not_yet("skill"), false),
+        Command::Init => (init::init(), false),
+        Command::Guard { action } => (guard::guard(action), false),
+        Command::Skill => {
+            print!("{SKILL}");
+            (Ok(0), false)
+        }
         Command::Worker { common } => exit_background(worker::run(common)),
         Command::Detach { common } => exit_background(worker::detach(common)),
     };

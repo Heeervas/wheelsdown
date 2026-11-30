@@ -139,7 +139,12 @@ impl Fixture {
 
     /// The wheelsdown binary, run from the main worktree in an isolated environment.
     pub fn wheelsdown(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_wheelsdown"));
+        self.program(Path::new(env!("CARGO_BIN_EXE_wheelsdown")), args)
+    }
+
+    /// Any program, run from the main worktree in the fixture's isolated environment.
+    pub fn program(&self, program: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(program);
         command
             .args(args)
             .current_dir(&self.repo)

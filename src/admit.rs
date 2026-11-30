@@ -247,7 +247,7 @@ fn current_branch(git: &Git, cwd: &Path) -> Result<String, CliError> {
 /// Target, remote and `env.pass` names for admission come from the config committed at the
 /// main worktree's HEAD (or the candidate's with `--bootstrap`). The worker re-reads the config
 /// from the integration base and refuses if `target` or `remote` differ.
-fn admission_config(
+pub fn admission_config(
     git: &Git,
     repo: &Repo,
     pinned: &str,
