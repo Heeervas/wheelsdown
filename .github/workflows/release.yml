@@ -65,7 +65,7 @@ jobs:
   publish:
     name: publish release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the GitHub release and upload its assets
@@ -87,8 +87,13 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -eu
-          # Create the release only if it is missing, so a rerun of this job works.
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "See CHANGELOG.md."
+          # Create the release only when it is missing; any other lookup error fails the step.
+          if view_err="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" 2>&1 >/dev/null)"; then
+            echo "Release $TAG already exists; uploading assets."
+          elif printf '%s' "$view_err" | grep -qi "release not found"; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "See CHANGELOG.md."
+          else
+            printf 'gh release view failed: %s\n' "$view_err" >&2
+            exit 1
           fi
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*.tar.gz dist/*.tar.gz.sha256

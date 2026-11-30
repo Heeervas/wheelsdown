@@ -70,7 +70,9 @@ cleanup() {
         rm -f "$STAGED"
     fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 printf 'Downloading wheelsdown %s for %s\n' "$VERSION" "$TARGET"
 curl --proto '=https' --tlsv1.2 -fsSL -o "$WORK_DIR/$ARCHIVE" "$BASE_URL/$ARCHIVE" ||
@@ -81,7 +83,7 @@ curl --proto '=https' --tlsv1.2 -fsSL -o "$WORK_DIR/$ARCHIVE.sha256" "$BASE_URL/
 # Bind the checksum to the exact archive: the .sha256 file must be a single
 # "<64 hex>  <name>" line naming $ARCHIVE, and we hash the archive ourselves.
 SUM_FILE="$WORK_DIR/$ARCHIVE.sha256"
-[ "$(wc -l <"$SUM_FILE")" -le 1 ] || die "malformed checksum file for $ARCHIVE: refusing to install"
+[ "$(awk 'END { print NR }' "$SUM_FILE")" -eq 1 ] || die "malformed checksum file for $ARCHIVE: refusing to install"
 read -r EXPECTED_HASH EXPECTED_NAME EXTRA <"$SUM_FILE" || true
 EXPECTED_NAME="${EXPECTED_NAME#\*}"
 [ -z "${EXTRA:-}" ] || die "malformed checksum file for $ARCHIVE: refusing to install"
@@ -102,6 +104,7 @@ tar -xzf "$WORK_DIR/$ARCHIVE" -C "$WORK_DIR" wheelsdown ||
     die "the archive does not contain a wheelsdown binary"
 
 mkdir -p "$INSTALL_DIR"
+[ ! -d "$INSTALL_DIR/wheelsdown" ] || die "$INSTALL_DIR/wheelsdown is a directory: refusing to replace it"
 STAGED="$(mktemp "$INSTALL_DIR/.wheelsdown.XXXXXX")" || die "could not create a temporary file in $INSTALL_DIR"
 cp "$WORK_DIR/wheelsdown" "$STAGED" || die "could not stage the binary in $INSTALL_DIR"
 chmod 755 "$STAGED" || die "could not make the staged binary executable"
