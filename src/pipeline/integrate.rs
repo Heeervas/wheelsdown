@@ -78,7 +78,7 @@ impl Job<'_> {
         if !listed.success() {
             return Err(error(
                 format!("cannot read `{remote}`: {}", network_message(&listed)),
-                format!("check that `{remote}` is reachable, then land again"),
+                network_fix(&self.ticket, remote, &listed),
             ));
         }
         if listed.stdout_text().is_empty() {
@@ -110,7 +110,7 @@ impl Job<'_> {
                     "cannot fetch from `{source}`: {}",
                     network_message(&fetched)
                 ),
-                format!("check that `{source}` is reachable, then land again"),
+                network_fix(&self.ticket, source, &fetched),
             ));
         }
         let oid = self.git.resolve(&self.repo.common, &self.fetch_ref())?;

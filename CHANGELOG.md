@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 (2026-11-30)
+
+- When Git has no credentials for the remote in the submitter's environment (for example an isolated `HOME` with no credential helper), the fix says so and names the `HOME` it used, instead of telling you to check that the remote is reachable.
+
 ## 0.1.1 (2026-11-30)
 
 - `cleanup` keeps the worktree, local branch and remote branch when the current local target no longer contains the landed commit (for example after a rollback), with or without a remote. Previously a delayed cleanup without a remote checked only the recorded landing.

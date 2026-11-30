@@ -413,10 +413,19 @@ fn push_pending(ticket: &mut Ticket, halt: Halt) {
         ticket.target
     ));
     ticket.failure = failure.map(|failure| *failure);
-    ticket.fix = Some(format!(
+    let resume = format!(
         "wheelsdown resume {} (by hand, only if the remote has not moved: git push {remote} {landed}:refs/heads/{})",
         ticket.id, ticket.target
-    ));
+    );
+    ticket.fix = Some(if is_auth_failure(&reason) {
+        let remote = crate::redact::urls(&remote);
+        let home = ticket.env.get("HOME").map_or("unset", String::as_str);
+        format!(
+            "Git has no working credentials for `{remote}` in this ticket's environment (HOME={home}, which `resume` keeps): configure a credential helper or SSH key for that HOME; then {resume}"
+        )
+    } else {
+        resume
+    });
     ticket.cleanup = Some(CleanupReport::all_kept("delivery is not proven"));
 }
 
@@ -449,6 +458,43 @@ fn push_message(pushed: &Finished) -> String {
         return "the remote does not have the commit".to_string();
     }
     text
+}
+
+/// Git's wording when it has no way to authenticate; matched case-insensitively.
+const AUTH_FAILURES: [&str; 7] = [
+    "could not read username",
+    "could not read password",
+    "terminal prompts disabled",
+    "authentication failed",
+    "permission denied (publickey",
+    "returned error: 403",
+    "invalid username or password",
+];
+
+fn is_auth_failure(stderr: &str) -> bool {
+    let lowered = stderr.to_lowercase();
+    AUTH_FAILURES.iter().any(|needle| lowered.contains(needle))
+}
+
+/// The fix for a failed network read: missing credentials in the frozen environment are
+/// not an unreachable remote, and saying so sends the agent the wrong way.
+fn network_fix(ticket: &Ticket, remote: &str, finished: &Finished) -> String {
+    let stderr = finished.stderr_text();
+    if is_auth_failure(&stderr) {
+        return credentials_fix(ticket, remote);
+    }
+    format!(
+        "check that `{}` is reachable, then land again",
+        crate::redact::urls(remote)
+    )
+}
+
+fn credentials_fix(ticket: &Ticket, remote: &str) -> String {
+    let remote = crate::redact::urls(remote);
+    let home = ticket.env.get("HOME").map_or("unset", String::as_str);
+    format!(
+        "Git has no working credentials for `{remote}` in this environment (HOME={home}): configure a credential helper or SSH key for it, or land from a shell where `git ls-remote {remote}` works"
+    )
 }
 
 fn network_message(finished: &Finished) -> String {
@@ -502,4 +548,20 @@ fn prune_candidates(store: &Store, git: &Git, cwd: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_credentials_are_told_apart_from_an_unreachable_remote() {
+        let real =
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled";
+        assert!(is_auth_failure(real));
+        assert!(is_auth_failure("git@host: Permission denied (publickey)."));
+        assert!(!is_auth_failure(
+            "fatal: unable to access: Could not resolve host: github.com"
+        ));
+    }
 }
