@@ -211,3 +211,28 @@ fn a_cleanup_retry_keeps_a_worktree_it_did_not_journal() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_delayed_cleanup_keeps_a_slice_the_target_rolled_back() {
+    let fx = Fixture::new(Some(&CHECKED.replace("remote = \"origin\"\n", "")));
+    let before = fx.rev("main");
+    let tip = fx.branch("undone", "undone.txt", "x\n");
+    let kept = fx.run(&["land", "undone", "--keep", "--json"]);
+    assert_eq!(kept.code, 0, "{}", kept.stderr);
+    // The user rolls the local target back: the slice's work now lives only in its branch.
+    fx.git(&fx.repo, &["reset", "-q", "--hard", &before]);
+
+    let cleanup = fx.run(&["cleanup", kept.field("id"), "--json"]);
+    assert_eq!(cleanup.code, 0, "{}", cleanup.stderr);
+    for name in ["worktree", "branch"] {
+        let resource = &cleanup.json["cleanup"][name];
+        assert_eq!(resource["status"], "kept", "{name}: {resource}");
+        let reason = resource["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("no longer contains the landed commit"),
+            "{reason}"
+        );
+    }
+    assert!(fx.root.join("wt-undone/undone.txt").exists());
+    assert_eq!(fx.rev("undone"), tip);
+}

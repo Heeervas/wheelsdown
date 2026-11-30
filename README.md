@@ -64,19 +64,19 @@ Every step is journaled in a ticket. After a crash, the next `land`, `wait`, `re
 Linux, x86_64 or aarch64. Downloads the pinned release, verifies its SHA-256 (the checksum comes from the same release, so it detects a corrupted download, not a tampered release) and installs to `~/.local/bin`:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/Heeervas/wheelsdown/v0.1.0/install.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/Heeervas/wheelsdown/v0.1.1/install.sh | sh
 ```
 
 To read it first, download and inspect `install.sh`, then run `sh install.sh`.
 
-- `WHEELSDOWN_VERSION=0.1.0` selects a release; `WHEELSDOWN_INSTALL_DIR` changes the target directory.
+- `WHEELSDOWN_VERSION=0.1.1` selects a release; `WHEELSDOWN_INSTALL_DIR` changes the target directory.
 - `--wt-land` also creates the `wt-land` link used by Worktrunk (below).
 - It refuses a checksum mismatch or unsupported platform. Each [release](https://github.com/Heeervas/wheelsdown/releases) has `wheelsdown-<target>.tar.gz` and a `.sha256`.
 
 ### From source
 
 ```sh
-cargo install --locked --git https://github.com/Heeervas/wheelsdown --tag v0.1.0
+cargo install --locked --git https://github.com/Heeervas/wheelsdown --tag v0.1.1
 ```
 
 ### Recommended companion: Worktrunk, pinned to v0.83.0
@@ -270,10 +270,10 @@ Explained in [docs/how-it-works.md](docs/how-it-works.md).
 - **Never forced.** Pushes name the commit and are not forced. The one forced operation is the lease-protected deletion of the landed remote branch.
 - **Proof of delivery.** After a push, wheelsdown asks the remote's push URL. Without proof the result is exit `4` and nothing is cleaned up.
 - **Same checks on the push retry.** If the remote target moved to a commit the landing lacks, wheelsdown merges it once and retries. If the remote's check policy (`[[checks]]`, `env.pass`, `checkout.links`, `receipts.inputs`) differs, nothing runs and the result is exit `4`; review the changed policy before `wheelsdown resume <id>`, which runs the new checks. Edits to other keys, such as timeouts or `[cleanup]`, do not stop it ([details](docs/how-it-works.md#push-retry-and-a-changed-config)).
-- **Guarded cleanup.** Worktree, local branch and remote branch are all removed only if all are provably safe, otherwise all are kept. Removal is a sequence of Git steps, not atomic. The result lists `removed`, `kept` or `absent` per resource, with the reason ([eligibility](docs/how-it-works.md#cleanup-eligibility)).
+- **Guarded cleanup.** Worktree, local branch and remote branch are all removed only if all are provably safe (including that the current local target still contains the landed commit), otherwise all are kept. Removal is a sequence of Git steps, not atomic. The result lists `removed`, `kept` or `absent` per resource, with the reason ([eligibility](docs/how-it-works.md#cleanup-eligibility)).
 - **Recovery from Git, not labels.** If the target or remote already has the candidate, that step is done. A check-only ticket never enters write recovery.
 - **Detached worker.** Killing the CLI does not stop a land. Git runs with terminal prompts disabled; fetch, push and ls-remote have the network timeout.
-- **Private state.** State directory `0700`, files `0600`. `env.pass` values of 4+ bytes show as `***` (shorter are not masked). URL credentials are never printed or stored by wheelsdown, but a URL with embedded credentials is passed to `git` on its command line, visible to other local users: use a credential helper. `--note` text and raw check logs are kept as written, so keep secrets out.
+- **Private state.** State directory `0700`, files `0600`. `env.pass` values of 4+ bytes show as `***` (shorter are not masked). wheelsdown never prints or stores URL credentials, but Git itself puts a remote URL's embedded credentials on the command line of its `git remote-http(s)` helper, visible to other local users, whatever wheelsdown does: use a credential helper. `--note` text and raw check logs are kept as written, so keep secrets out.
 
 ## Known limits
 
@@ -287,7 +287,6 @@ Explained in [docs/how-it-works.md](docs/how-it-works.md).
   - If a crash falls between cleanup's removals and the same branch is recreated at the same path with the same HEAD before the retry, cleanup treats it as the journaled worktree.
   - If a ticket waits for resume because `env.pass` gained a name and that change is reverted, `resume` still asks for it. Set any value.
   - Raw check logs keep whatever checks print (private, `0600`).
-  - Without a remote, a delayed `cleanup` checks the branch against the recorded landing, not the current target. If you rolled the target back, do not run it; the landed commit stays at `refs/wheelsdown/candidates/<id>` (last 20).
 - **Not in v0.1:** batching with bisection, a post-submit "green" ref or train, test-impact selection, and a scratch location other than `.worktrees/wheelsdown`.
 
 ## Comparison

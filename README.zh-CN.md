@@ -66,19 +66,19 @@ wheelsdown 在你的本机上让落地操作串行执行，不需要服务器、
 Linux，x86_64 或 aarch64。脚本会下载固定版本的发布包，校验其 SHA-256（校验和来自同一个发布版本，因此它只能发现下载损坏，无法发现发布版本被篡改），并安装到 `~/.local/bin`：
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/Heeervas/wheelsdown/v0.1.0/install.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/Heeervas/wheelsdown/v0.1.1/install.sh | sh
 ```
 
 如果想先阅读脚本，请下载并检查 `install.sh`，再运行 `sh install.sh`。
 
-- `WHEELSDOWN_VERSION=0.1.0` 用于选择发布版本；`WHEELSDOWN_INSTALL_DIR` 用于更改安装目录。
+- `WHEELSDOWN_VERSION=0.1.1` 用于选择发布版本；`WHEELSDOWN_INSTALL_DIR` 用于更改安装目录。
 - `--wt-land` 还会创建供 Worktrunk 使用的 `wt-land` 链接（见下文）。
 - 校验和不匹配或平台不受支持时，脚本会拒绝安装。每个[发布版本](https://github.com/Heeervas/wheelsdown/releases)都提供 `wheelsdown-<target>.tar.gz` 和对应的 `.sha256` 文件。
 
 ### 从源码安装
 
 ```sh
-cargo install --locked --git https://github.com/Heeervas/wheelsdown --tag v0.1.0
+cargo install --locked --git https://github.com/Heeervas/wheelsdown --tag v0.1.1
 ```
 
 ### 推荐搭配：Worktrunk（固定为 v0.83.0）
@@ -272,10 +272,10 @@ inputs = ["rust-toolchain.toml"]
 - **绝不强制推送。** 推送时指明具体提交，且不使用强制。唯一的强制操作，是带租约保护的、对已落地远程分支的删除。
 - **交付证明。** 推送之后，wheelsdown 会向远程仓库的推送 URL 查询。没有证明时，结果为退出码 `4`，且不会清理任何内容。
 - **推送重试时使用相同的检查。** 只有当远程的目标分支移动到了一个本次落地所没有的提交时，wheelsdown 才会合并一次并重试。如果远程的检查策略（`[[checks]]`、`env.pass`、`checkout.links`、`receipts.inputs`）有所不同，则不会运行任何内容，结果为退出码 `4`；请先审阅变更后的策略，再运行 `wheelsdown resume <id>`，它会运行新的检查。对其他键（例如超时或 `[cleanup]`）的修改不会阻止它（[详情](docs/how-it-works.md#push-retry-and-a-changed-config)）。
-- **有防护的清理。** 工作树、本地分支和远程分支，只有在三者均可证明安全时才会全部移除，否则全部保留。移除是一系列 Git 步骤，不是原子操作。结果会逐项列出每个资源的状态：`removed`、`kept` 或 `absent`，并附上原因（[资格条件](docs/how-it-works.md#cleanup-eligibility)）。
+- **有防护的清理。** 工作树、本地分支和远程分支，只有在三者均可证明安全（包括当前本地目标分支仍包含已落地的提交）时才会全部移除，否则全部保留。移除是一系列 Git 步骤，不是原子操作。结果会逐项列出每个资源的状态：`removed`、`kept` 或 `absent`，并附上原因（[资格条件](docs/how-it-works.md#cleanup-eligibility)）。
 - **依据 Git 恢复，而非依据标签。** 如果目标分支或远程仓库已经包含候选提交，则该步骤视为已完成。仅检查（check-only）的工单绝不会进入写入恢复。
 - **脱离终端的 worker。** 终止 CLI 不会中止落地。Git 运行时禁用终端提示；fetch、push 和 ls-remote 都有网络超时。
-- **私有状态。** 状态目录权限为 `0700`，文件权限为 `0600`。4 个及以上字节的 `env.pass` 值显示为 `***`（更短的不会被遮盖）。URL 中的凭据不会被 wheelsdown 打印或存储，但带内嵌凭据的 URL 会出现在传给 `git` 的命令行上，其他本地用户可以看到：请使用凭据助手。`--note` 文本和原始检查日志按原样保留，因此请勿在其中放入机密信息。
+- **私有状态。** 状态目录权限为 `0700`，文件权限为 `0600`。4 个及以上字节的 `env.pass` 值显示为 `***`（更短的不会被遮盖）。wheelsdown 不会打印或存储 URL 中的凭据，但 Git 本身会把远程 URL 中的内嵌凭据放到其 `git remote-http(s)` 辅助进程的命令行上，无论 wheelsdown 怎么做，其他本地用户都可以看到：请使用凭据助手。`--note` 文本和原始检查日志按原样保留，因此请勿在其中放入机密信息。
 
 ## 已知限制
 
@@ -289,7 +289,6 @@ inputs = ["rust-toolchain.toml"]
   - 如果崩溃发生在清理的各项移除操作之间，并且在重试之前，同一分支又在同一路径上以相同的 HEAD 被重新创建，清理会把它当作已记录在日志中的那个工作树。
   - 如果某个工单因为 `env.pass` 新增了一个名称而等待 resume，之后这一变更又被还原，`resume` 仍然会索要该值。随便设置一个值即可。
   - 原始检查日志会保留检查打印的所有内容（私有，`0600`）。
-  - 没有远程仓库时，延迟执行的 `cleanup` 是拿分支与已记录的落地结果比对，而不是与当前的目标分支比对。如果你回滚过目标分支，请不要运行它；已落地的提交仍保留在 `refs/wheelsdown/candidates/<id>`（最近 20 个）。
 - **v0.1 不包含：** 带二分定位的批处理、提交后的“绿色”引用或 train、基于测试影响的选择，以及 `.worktrees/wheelsdown` 之外的临时目录位置。
 
 ## 对比

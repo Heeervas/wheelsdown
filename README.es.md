@@ -66,19 +66,19 @@ Cada paso queda registrado en un ticket. Tras una caída, el siguiente `land`, `
 Linux, x86_64 o aarch64. Descarga la release fijada, verifica su SHA-256 (el checksum viene de la misma release, así que detecta una descarga corrupta, no una release manipulada) e instala en `~/.local/bin`:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/Heeervas/wheelsdown/v0.1.0/install.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/Heeervas/wheelsdown/v0.1.1/install.sh | sh
 ```
 
 Si prefieres leerlo antes, descarga e inspecciona `install.sh` y luego ejecuta `sh install.sh`.
 
-- `WHEELSDOWN_VERSION=0.1.0` elige una release; `WHEELSDOWN_INSTALL_DIR` cambia el directorio de destino.
+- `WHEELSDOWN_VERSION=0.1.1` elige una release; `WHEELSDOWN_INSTALL_DIR` cambia el directorio de destino.
 - `--wt-land` crea además el enlace `wt-land` que usa Worktrunk (más abajo).
 - Rechaza un checksum que no coincide o una plataforma no soportada. Cada [release](https://github.com/Heeervas/wheelsdown/releases) incluye `wheelsdown-<target>.tar.gz` y un `.sha256`.
 
 ### Desde el código fuente
 
 ```sh
-cargo install --locked --git https://github.com/Heeervas/wheelsdown --tag v0.1.0
+cargo install --locked --git https://github.com/Heeervas/wheelsdown --tag v0.1.1
 ```
 
 ### Complemento recomendado: Worktrunk, fijado en v0.83.0
@@ -272,10 +272,10 @@ Se explican en [docs/how-it-works.md](docs/how-it-works.md).
 - **Nunca forzado.** Los push nombran el commit y no se fuerzan. La única operación forzada es el borrado, protegido por lease, de la rama remota aterrizada.
 - **Prueba de entrega.** Tras un push, wheelsdown consulta la URL de push del remoto. Sin prueba, el resultado es la salida `4` y no se limpia nada.
 - **Mismas comprobaciones en el reintento del push.** Si la rama destino remota se movió a un commit que el aterrizaje no tiene, wheelsdown la fusiona una vez y reintenta. Si la política de comprobaciones del remoto (`[[checks]]`, `env.pass`, `checkout.links`, `receipts.inputs`) es distinta, no se ejecuta nada y el resultado es la salida `4`; revisa la política modificada antes de `wheelsdown resume <id>`, que ejecuta las comprobaciones nuevas. Las ediciones de otras claves, como los timeouts o `[cleanup]`, no lo detienen ([detalles](docs/how-it-works.md#push-retry-and-a-changed-config)).
-- **Limpieza protegida.** El worktree, la rama local y la rama remota se eliminan solo si las tres son demostrablemente seguras; si no, se conservan las tres. La eliminación es una secuencia de pasos de Git, no atómica. El resultado lista `removed`, `kept` o `absent` por recurso, con el motivo ([elegibilidad](docs/how-it-works.md#cleanup-eligibility)).
+- **Limpieza protegida.** El worktree, la rama local y la rama remota se eliminan solo si las tres son demostrablemente seguras (incluido que la rama destino local actual siga conteniendo el commit aterrizado); si no, se conservan las tres. La eliminación es una secuencia de pasos de Git, no atómica. El resultado lista `removed`, `kept` o `absent` por recurso, con el motivo ([elegibilidad](docs/how-it-works.md#cleanup-eligibility)).
 - **Recuperación desde Git, no desde etiquetas.** Si la rama destino o el remoto ya tienen el candidato, ese paso está hecho. Un ticket solo de comprobación nunca entra en la recuperación con escritura.
 - **Worker desacoplado.** Matar la CLI no detiene un aterrizaje. Git se ejecuta con los avisos de terminal desactivados; fetch, push y ls-remote tienen el timeout de red.
-- **Estado privado.** Directorio de estado `0700`, archivos `0600`. Los valores de `env.pass` de 4 o más bytes se muestran como `***` (los más cortos no se enmascaran). Las credenciales de las URL nunca las imprime ni las guarda wheelsdown, pero una URL con credenciales incrustadas se pasa a `git` en su línea de comandos, visible para otros usuarios locales: usa un credential helper. El texto de `--note` y los logs sin procesar de las comprobaciones se guardan tal como se escribieron, así que no metas secretos en ellos.
+- **Estado privado.** Directorio de estado `0700`, archivos `0600`. Los valores de `env.pass` de 4 o más bytes se muestran como `***` (los más cortos no se enmascaran). wheelsdown nunca imprime ni guarda las credenciales de las URL, pero el propio Git pone las credenciales incrustadas de la URL de un remoto en la línea de comandos de su helper `git remote-http(s)`, visible para otros usuarios locales, haga lo que haga wheelsdown: usa un credential helper. El texto de `--note` y los logs sin procesar de las comprobaciones se guardan tal como se escribieron, así que no metas secretos en ellos.
 
 ## Limitaciones conocidas
 
@@ -289,7 +289,6 @@ Se explican en [docs/how-it-works.md](docs/how-it-works.md).
   - Si una caída ocurre entre las eliminaciones de la limpieza y la misma rama se recrea en la misma ruta con el mismo HEAD antes del reintento, la limpieza la trata como el worktree registrado en el journal.
   - Si un ticket espera a reanudarse porque `env.pass` ganó un nombre y ese cambio se revierte, `resume` sigue pidiéndolo. Pon cualquier valor.
   - Los logs sin procesar de las comprobaciones conservan todo lo que estas imprimen (privados, `0600`).
-  - Sin remoto, una `cleanup` diferida comprueba la rama contra el aterrizaje registrado, no contra la rama destino actual. Si has revertido la rama destino, no la ejecutes; el commit aterrizado permanece en `refs/wheelsdown/candidates/<id>` (los últimos 20).
 - **No está en v0.1:** agrupación de aterrizajes con bisección, una ref «verde» posterior al envío o tren, selección por impacto en las pruebas, y una ubicación temporal distinta de `.worktrees/wheelsdown`.
 
 ## Comparación

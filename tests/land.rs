@@ -163,7 +163,12 @@ fn concurrent_submissions_complete_after_a_failed_head() {
     );
     assert!(fs::metadata(failure["log"].as_str().unwrap()).is_ok());
     let candidate = bad.field("candidate");
-    assert!(failure["repro"].as_str().unwrap().contains(candidate));
+    let repro = failure["repro"].as_str().unwrap();
+    assert!(repro.contains(candidate), "{repro}");
+    assert!(
+        repro.starts_with("d=$(mktemp -d) && ") && !repro.contains("wheelsdown-repro"),
+        "{repro}"
+    );
     let kept = fx.git(
         &fx.repo,
         &[

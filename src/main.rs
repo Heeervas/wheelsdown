@@ -43,7 +43,7 @@ enum Command {
         #[command(flatten)]
         observe: admit::ObserveArgs,
     },
-    /// Retry the push of a ticket that landed locally but is not delivered.
+    /// Continue a landed-but-undelivered (exit 4) or parked ticket; reads the remote back first.
     Resume {
         id: String,
         #[command(flatten)]

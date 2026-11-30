@@ -244,6 +244,9 @@ impl Job<'_> {
             return Ok(Some(reason));
         }
         let landed = self.ticket.landed.clone().unwrap_or_default();
+        if let Some(reason) = self.target_lost_landing(&landed)? {
+            return Ok(Some(reason));
+        }
         let branch = &self.ticket.branch;
         if let Some(oid) = &observed.branch
             && !self.delivered(oid, &landed)?
@@ -263,6 +266,22 @@ impl Job<'_> {
             return self.worktree_blocker(worktree, observed.branch.as_deref());
         }
         Ok(None)
+    }
+
+    /// A delayed cleanup may meet a local target rolled back since the landing; the recorded
+    /// landing alone would then let cleanup remove the only copy of the slice's work.
+    fn target_lost_landing(&self, landed: &str) -> Step<Option<String>> {
+        let target = &self.ticket.target;
+        let target_ref = format!("refs/heads/{target}");
+        let Some(tip) = self.git.resolve(&self.repo.common, &target_ref)? else {
+            return Ok(Some(format!("the target `{target}` no longer exists")));
+        };
+        if self.delivered(landed, &tip)? {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            "the target `{target}` no longer contains the landed commit"
+        )))
     }
 
     /// Whether `oid` is a known commit contained in the delivered commit.

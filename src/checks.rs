@@ -151,16 +151,17 @@ fn secret_values<'a>(config: &Config, env: &'a BTreeMap<String, String>) -> Vec<
 fn repro(check: &Check, env: &BTreeMap<String, String>) -> String {
     let get = |name: &str| env.get(name).cloned().unwrap_or_default();
     let candidate = get("WHEELSDOWN_CANDIDATE");
-    let directory = format!("/tmp/wheelsdown-repro-{}", crate::config::short(&candidate));
+    // A private directory: a predictable path in a shared /tmp could be pre-created by
+    // another user.
     format!(
-        "git worktree add --detach {directory} {candidate} && cd {directory} && \
+        "d=$(mktemp -d) && git worktree add --detach \"$d\" {candidate} && cd \"$d\" && \
          WHEELSDOWN_BASE={} WHEELSDOWN_INTEGRATION_BASE={} WHEELSDOWN_TIP={} \
          WHEELSDOWN_CANDIDATE={candidate} WHEELSDOWN_TARGET={} sh -c {}  \
          # starting point: recreate checkout.links and set env.pass by hand",
         get("WHEELSDOWN_BASE"),
         get("WHEELSDOWN_INTEGRATION_BASE"),
         get("WHEELSDOWN_TIP"),
-        get("WHEELSDOWN_TARGET"),
+        shell_quote(&get("WHEELSDOWN_TARGET")),
         shell_quote(&check.command)
     )
 }

@@ -5,7 +5,7 @@
 ### Key facts for agents
 
 - **Install** (Linux, x86_64 or aarch64, release binary to `~/.local/bin`):
-  `curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/Heeervas/wheelsdown/v0.1.0/install.sh | sh`
+  `curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/Heeervas/wheelsdown/v0.1.1/install.sh | sh`
 - **Main command:** `wheelsdown land <branch>`. Options: `--check` runs the checks, or reuses a matching passing result, and reports without moving the target; `--keep` lands but keeps the worktree, local branch and remote branch; `--json` prints one JSON object on stdout, with progress on stderr.
 - **A shell timeout does not stop a land.** The ticket id and a `wheelsdown wait <id>` command are printed to stderr first. Run `wheelsdown wait <id>` to reattach.
 - **Exit codes** (from the README table):
@@ -36,4 +36,4 @@ Raw Markdown from the `main` branch.
 
 - [Repository](https://github.com/Heeervas/wheelsdown): source code.
 - [Releases](https://github.com/Heeervas/wheelsdown/releases): pinned binaries with `.sha256` checksums.
-- [Installer](https://raw.githubusercontent.com/Heeervas/wheelsdown/main/install.sh): the `install.sh` script; the README's release one-liner pins its v0.1.0 copy.
+- [Installer](https://raw.githubusercontent.com/Heeervas/wheelsdown/main/install.sh): the `install.sh` script; the README's release one-liner pins its v0.1.1 copy.

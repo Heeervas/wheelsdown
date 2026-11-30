@@ -78,7 +78,8 @@ If the read-back after a push shows the remote target moved, wheelsdown merges t
 
 The worktree, local branch and remote branch are judged together: all three are removed only if all are eligible, otherwise all are kept. Removal is a sequence of Git operations, not one atomic step. All of these must hold:
 
-- Delivery is re-proven at the remote's push URL (only when a remote is configured). Without a remote, do not run a delayed `cleanup` after rolling the target back: it checks against the recorded landing, not the current target.
+- The current local target branch still exists and contains the landed commit, with or without a remote. Otherwise all three are kept, with the reason that the target no longer contains the landed commit (or no longer exists).
+- Delivery is re-proven at the remote's push URL (only when a remote is configured).
 - The local and remote branch tips are contained in what was delivered.
 - No tracked changes, no untracked or ignored files (except `cleanup.allow_ignored` and `checkout.links`), and no assume-unchanged or skip-worktree entries (Git hides edits behind them).
 - The path is not the main or scratch worktree, is not a symlink, and is registered with a matching back link.
@@ -112,4 +113,4 @@ If that copy needs `env.pass` names the ticket did not capture, the ticket waits
 
 State lives in `<git-common-dir>/wheelsdown/`: tickets, logs, receipts. The directory is `0700` and files are `0600`. Candidates are kept at `refs/wheelsdown/candidates/<id>` and receipt commits under `refs/wheelsdown/`. Do not delete these by hand.
 
-`env.pass` values of 4 or more bytes are replaced by `***` in results; shorter ones are not masked. URL credentials are never printed or stored by wheelsdown, but a remote URL with embedded credentials is passed to `git` on its command line, where other local users may see it: use a credential helper. `--note` text and raw check logs are kept as written. Checks, notes and logs must not contain secrets.
+`env.pass` values of 4 or more bytes are replaced by `***` in results; shorter ones are not masked. wheelsdown never prints or stores URL credentials, but Git itself puts a remote URL's embedded credentials on the command line of its `git remote-http(s)` helper, even for a plain `git ls-remote origin`, where other local users may see them whatever wheelsdown does: use a credential helper. `--note` text and raw check logs are kept as written. Checks, notes and logs must not contain secrets.

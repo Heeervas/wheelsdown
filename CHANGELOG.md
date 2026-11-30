@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.1 (2026-11-30)
+
+- `cleanup` keeps the worktree, local branch and remote branch when the current local target no longer contains the landed commit (for example after a rollback), with or without a remote. Previously a delayed cleanup without a remote checked only the recorded landing.
+- The `repro` command of a failed check creates its worktree in a private `mktemp -d` directory instead of a predictable `/tmp/wheelsdown-repro-<id>` path, and quotes the target name.
+- `wheelsdown resume --help` describes both cases it continues: a landed but undelivered ticket and a ticket parked until resume.
+- `install.sh` accepts only a one-line checksum file naming exactly the downloaded archive, hashes that archive itself, installs through an exclusive temporary file in the install directory, and `-h` works under `curl ... | sh`.
+- Release pipeline: Rust toolchain pinned to 1.100.1; the build job is read-only and a separate tag-only job publishes the assets; GitHub build provenance attestations are generated for the tarballs.
+- Docs correction: Git itself passes a remote URL's embedded credentials on the command line of its `git remote-http(s)` helper, so other local users can see them regardless of wheelsdown. Use a credential helper.
+
 ## 0.1.0 (2026-11-30)
 
 First release. Linux only.
