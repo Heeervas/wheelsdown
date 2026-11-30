@@ -1,0 +1,57 @@
+---
+name: wheelsdown
+description: Land finished work on the target branch (main) with the wheelsdown CLI instead of merging or pushing by hand. Use when a branch or worktree is ready to integrate, when you need check evidence before review (`--check`), or when a `wheelsdown wait <id>` command was printed and a shell call timed out.
+---
+
+# Landing with wheelsdown
+
+wheelsdown is a local landing queue for Git. It queues your branch, merges it onto the current target in a private scratch worktree, runs the project's checks on that exact candidate, fast-forwards the target, pushes, proves the push arrived, and retires the branch's worktree and branches when that is provably safe.
+
+## Rules
+
+- Land with `wheelsdown land`. Never merge into, reset or push the target branch (usually `main`) by hand, and never use `--force` on it.
+- Commit everything on your branch first. Only committed work is landed; the branch tip is pinned when you submit.
+- Never delete or edit `refs/wheelsdown/*`, `<git-common-dir>/wheelsdown/` or the scratch worktree (`.worktrees/wheelsdown`). Do not run checks there yourself.
+- Do not edit `wheelsdown.toml` in your branch to make checks pass: checks come from the target's committed copy.
+
+## Commands
+
+```sh
+wheelsdown land <branch> --json           # queue, check, land, push, clean up
+wheelsdown land <branch> --check --json   # run the checks only; lands nothing
+wheelsdown land <branch> --keep --json    # land but keep the worktree and branches
+wheelsdown wait <id>                      # attach to a ticket again
+wheelsdown resume <id>                    # retry a push that did not arrive
+wheelsdown cleanup <id>                   # finish cleanup of a verified landing
+wheelsdown status --json                  # queue, lock holder, recent results
+```
+
+Without `<branch>`, `land` uses the current branch. Add `--note "<why>"` to name the merge commit.
+
+## Workflow
+
+1. Commit your work. Run `wheelsdown land <branch> --check --json` when a reviewer needs evidence: it runs the real checks on the real candidate and the result is reused by the later `land`.
+2. Run `wheelsdown land <branch> --json`. The ticket id and a `wheelsdown wait <id>` command are printed on stderr immediately.
+3. Read the JSON object on stdout. Report the outcome, the ticket id and, on failure, the failing check and its log path. Do not paraphrase a failure as success.
+
+## Shell timeouts
+
+Your shell call may be killed while the land is running. Killing the CLI never stops the land. Run the printed `wheelsdown wait <id>` (same ticket, not a new submission). Exit code 3 means the observer detached and the land is still going: wait again.
+
+## Exit codes
+
+| Code | Meaning | What to do |
+|---|---|---|
+| 0 | Landed (or checks passed with `--check`) | Done. Report it. |
+| 1 | Refused: conflict, failed checks, or diverged target | Read the JSON `failure` and `fix`. Fix on your branch, commit, land again. A conflict needs a merge or rebase of the target into your branch. |
+| 2 | Usage, config or local error | Read `fix`. A missing `wheelsdown.toml` on the target means run `wheelsdown init`, commit it on the target through the owner, then land. Ask rather than using `--bootstrap`. |
+| 3 | Pending: the observer detached | Run `wheelsdown wait <id>`. |
+| 4 | Landed locally, push pending | The target has your work but the remote does not. Run `wheelsdown resume <id>`. Do not push by hand. |
+
+## Worktrees
+
+Cleanup retires your worktree, local branch and remote branch together after a verified landing, and only when nothing uses them. While you still work in the worktree, pass `--keep`, and land without it at the end, or run `wheelsdown cleanup <id>` later. If cleanup reports `kept` with a reason, that is safe behaviour, not a failure: leave the resources alone and report the reason. If you start a fresh task, create a new branch and worktree rather than reusing a landed one.
+
+## Reading results
+
+The JSON result carries the ticket id, mode, outcome, the pinned and landed commit ids, whether checks were reused from an earlier ticket, a per-resource cleanup report (`removed`, `kept` or `absent`, with reasons) and, on failure, the failing check, its exit code, the last lines of output, the log path and a repro command. Quote these rather than guessing.
