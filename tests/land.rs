@@ -511,3 +511,29 @@ fn a_candidate_cannot_redirect_a_checkout_link() {
     );
     assert!(fs::symlink_metadata(outside.join("node_modules")).is_err());
 }
+
+#[test]
+fn scratch_recovery_never_deletes_what_sits_at_its_path() {
+    let fx = Fixture::new(Some(CHECKED));
+    fx.branch("feature", "f.txt", "f\n");
+    assert_eq!(fx.run(&["land", "feature", "--check"]).code, 0);
+    // Our scratch is gone from Git; a user's own worktree directory now has its name.
+    let scratch = fx.repo.join(".worktrees/wheelsdown");
+    let path = scratch.to_string_lossy().to_string();
+    fx.git(&fx.repo, &["worktree", "unlock", &path]);
+    fx.git(&fx.repo, &["worktree", "remove", "--force", &path]);
+    fs::create_dir_all(&scratch).unwrap();
+    fs::write(scratch.join("notes.txt"), "mine\n").unwrap();
+
+    let refused = fx.run(&["land", "feature", "--check", "--json"]);
+    assert_eq!(refused.code, 2, "{}", refused.stderr);
+    assert!(
+        refused.field("message").contains("move it away"),
+        "{}",
+        refused.field("message")
+    );
+    assert_eq!(
+        fs::read_to_string(scratch.join("notes.txt")).unwrap(),
+        "mine\n"
+    );
+}

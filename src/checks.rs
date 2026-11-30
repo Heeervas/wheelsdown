@@ -202,8 +202,8 @@ pub fn input_paths(config: &Config, main: &Path, home: Option<&str>) -> Vec<Path
 /// means the checks run). Files contribute their bytes; directories a sorted walk of relative
 /// path, size, mtime and mode. A symlink inside a walked directory that resolves inside it
 /// contributes its link text (the target is walked anyway); one that leaves it contributes
-/// its resolved target's path, size, mtime and mode; one that does not resolve makes the
-/// inputs unobservable. Missing paths are recorded as missing.
+/// its resolved target's path, size, mtime and mode when the target is a file; one that leads
+/// to a directory outside it, or does not resolve, makes the inputs unobservable. Missing paths are recorded as missing.
 pub fn fingerprint(paths: &[PathBuf]) -> Option<String> {
     let mut hasher = Sha256::new();
     for path in paths {
@@ -248,6 +248,10 @@ fn walk(root: &Path, directory: &Path, hasher: &mut Sha256) -> Result<()> {
             let resolved = fs::canonicalize(&entry)?;
             if !resolved.starts_with(root) {
                 let target = fs::metadata(&resolved)?;
+                if target.is_dir() {
+                    // Its contents are not walked, so a change inside it would go unseen.
+                    anyhow::bail!("{} links to a directory outside the input", entry.display());
+                }
                 hasher.update(metadata_line(&resolved, &target).as_bytes());
             }
             continue;

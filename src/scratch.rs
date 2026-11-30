@@ -21,36 +21,40 @@ pub fn reset(git: &Git, repo: &Repo, commit: &str, links: &[String]) -> Result<(
 
     let owned = fs::read_to_string(&marker)
         .ok()
-        .filter(|recorded| Path::new(recorded.trim()) == path);
-    if owned.is_some() && registered.is_none() {
-        // First use was interrupted, or the scratch was pruned by hand. The marker is written
-        // before `git worktree add`, so what sits at this path is ours: rebuild it.
-        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_symlink()) {
-            bail!("{} is a symlink; refusing to reset it", path.display());
+        .is_some_and(|recorded| Path::new(recorded.trim()) == path);
+    // The marker records intent, not ownership of whatever sits at the path now: the scratch
+    // is recreated only where nothing exists, and nothing at this path is ever deleted.
+    let present = fs::symlink_metadata(&path).is_ok();
+    match (owned, registered) {
+        (true, Some(worktree)) if !present => {
+            // Our registration outlived its directory: clear exactly that registration.
+            let shown = worktree.path.to_string_lossy();
+            git.run(
+                &repo.main,
+                &["worktree", "remove", "--force", "--force", &shown],
+            )?;
+            create(git, repo, commit)?;
         }
-        if path.exists() {
-            fs::remove_dir_all(&path)
-                .with_context(|| format!("cannot remove {}", path.display()))?;
+        (true, Some(worktree)) => {
+            if !worktree.detached {
+                bail!("scratch worktree registration changed; refusing to reset it");
+            }
         }
-        git.raw(&repo.main, &["worktree", "prune"])?;
-        create(git, repo, commit)?;
-    } else if owned.is_none() {
-        if registered.is_some() {
-            bail!(
-                "{} is a registered worktree that wheelsdown did not create; \
-                 remove it with `git worktree remove` if it is yours",
-                path.display()
-            );
-        }
-        if path.exists() {
-            bail!(
-                "{} exists but was not created by wheelsdown; move it away",
-                path.display()
-            );
-        }
-        create(git, repo, commit)?;
-    } else if registered.is_some_and(|worktree| !worktree.detached) {
-        bail!("scratch worktree registration changed; refusing to reset it");
+        (true, None) if present => bail!(
+            "{} exists but is not wheelsdown's registered scratch worktree; move it away \
+             (wheelsdown never deletes it), then land again",
+            path.display()
+        ),
+        (false, Some(_)) => bail!(
+            "{} is a registered worktree that wheelsdown did not create; move it with \
+             `git worktree move` or remove it with `git worktree remove`, then land again",
+            path.display()
+        ),
+        (false, None) if present => bail!(
+            "{} exists but was not created by wheelsdown; move it away, then land again",
+            path.display()
+        ),
+        (_, None) => create(git, repo, commit)?,
     }
     if fs::symlink_metadata(&path)?.file_type().is_symlink() {
         bail!("{} is a symlink; refusing to reset it", path.display());
@@ -111,6 +115,12 @@ fn exclude(git: &Git, repo: &Repo) -> Result<()> {
         .open(info.join("exclude"))?;
     writeln!(file, "{EXCLUDE_LINE}")?;
     Ok(())
+}
+
+/// Re-validates (and completes) the `checkout.links` on the tree the scratch holds now, for
+/// example after a merge changed it.
+pub fn relink(repo: &Repo, links: &[String]) -> Result<()> {
+    link_shared(repo, links)
 }
 
 /// Symlinks each `checkout.links` path from the main worktree into the scratch.

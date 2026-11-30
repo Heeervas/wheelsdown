@@ -61,6 +61,10 @@ enum Installed {
 
 /// Ours only when the file is byte for byte a hook some wheelsdown version generated.
 fn installed(path: &Path) -> Installed {
+    // A symlink is never ours: removing or rewriting it would act on its target.
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()) {
+        return Installed::Foreign;
+    }
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error)

@@ -288,6 +288,8 @@ impl Job<'_> {
         ];
         let merged = self.git.raw(&scratch, &args)?;
         if merged.success() {
+            // The merged tree is what the checks see: its links must still stay in the scratch.
+            scratch::relink(self.repo, &self.links())?;
             return Ok(Ok(self.git.run(&scratch, &["rev-parse", "HEAD"])?));
         }
         let paths = self

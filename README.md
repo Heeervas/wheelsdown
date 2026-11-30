@@ -250,7 +250,7 @@ A failure result includes the failing check, its exit code, the last 40 lines of
 
 - **Pinned input.** The branch is resolved to a full commit id once, at admission. A branch that moves while queued does not change what lands, and the newer commits stay on the branch.
 - **Checks you cannot weaken.** Checks come from `wheelsdown.toml` on the target's base commit, not from the candidate. Without one, the land is refused unless you pass `--bootstrap`.
-- **No stale green.** Before and after the checks, the scratch worktree is verified to be exactly the candidate with no tracked-file or index changes, and the inputs unchanged. Untracked and ignored files the checks write are not inspected. Any drift triggers one fresh recheck, then a refusal. A stored result is keyed by the inputs the checks actually saw, and a reused one is accepted only if the restored scratch and the inputs still match. When a check ends, anything left in its process group is stopped (SIGTERM, then SIGKILL) before the queue moves on.
+- **No stale green.** Before and after the checks, the scratch worktree is verified to be exactly the candidate with no tracked-file or index changes, and the inputs unchanged. Untracked and ignored files the checks write are not inspected. Any drift triggers one fresh recheck, then a refusal. A stored result is keyed by the inputs the checks actually saw (an input with a link to a directory outside it is never keyed, so the checks run), and a reused one is accepted only if the restored scratch and the inputs still match. When a check ends, anything left in its process group is stopped (SIGTERM, then SIGKILL) before the queue moves on.
 - **Compare-and-swap target.** The target moves only to the checked candidate and only from the base it was integrated on. If it moved, wheelsdown integrates again (at most 3 times). In a worktree that has the target checked out, the move is a `--ff-only` merge that Git itself refuses when it would overwrite local files.
 - **Never your worktree.** Merging and checking happen in a private detached worktree at `.worktrees/wheelsdown` (added to `.git/info/exclude`). Your worktrees are not touched until cleanup.
 - **Never forced.** Pushes name the commit explicitly and are not forced. The one forced operation is the lease-protected deletion of the landed remote branch.
@@ -268,6 +268,11 @@ A failure result includes the failing check, its exit code, the last 40 lines of
 - **Checks run your commands with your user's permissions.** They get a restricted environment, not a sandbox. Do not land branches whose checks you do not trust, and review changes to `wheelsdown.toml` like code.
 - **Hook scripts and Git config run too.** wheelsdown calls your `git`, including its hooks and credential helpers.
 - **No signed reviews, no hosted service.** There is no review gate or attestation. wheelsdown proves that checks passed on a candidate, not that anyone approved it.
+- **Known v0.1 edge cases.**
+  - A relative push path (such as `../origin.git`) that another remote also names is not detected as the same endpoint.
+  - Cleanup cannot tell whether a crash came between its removals and the same branch was then recreated at the same path, with the same HEAD, before the retry. It treats that worktree as the journaled one.
+  - If a ticket waits for resume because `env.pass` gained a name, and that change is reverted, `resume` still asks for the name. Set it to any value.
+  - The raw check logs keep whatever the checks print. The files are private (`0600`), but checks must not print secrets.
 - **Not in v0.1:** batching with bisection, a post-submit "green" ref or train, test-impact selection, and a scratch location other than `.worktrees/wheelsdown`.
 
 ## Comparison
