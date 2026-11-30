@@ -1,0 +1,148 @@
+//! `wheelsdown.toml`, always read from a commit, never from a working tree.
+
+use crate::git::Git;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+pub const FILE: &str = "wheelsdown.toml";
+
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(default = "default_target")]
+    pub target: String,
+    #[serde(default)]
+    pub remote: Option<String>,
+    #[serde(default)]
+    pub checks: Vec<Check>,
+    #[serde(default)]
+    pub receipts: Receipts,
+    #[serde(default)]
+    pub checkout: Checkout,
+    #[serde(default)]
+    pub git: GitSettings,
+    #[serde(default)]
+    pub env: EnvSettings,
+    #[serde(default)]
+    pub cleanup: CleanupSettings,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    pub name: String,
+    pub command: String,
+    #[serde(default = "default_check_timeout")]
+    pub timeout: u64,
+    #[serde(default)]
+    pub retries: u8,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Receipts {
+    #[serde(default)]
+    pub inputs: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Checkout {
+    #[serde(default)]
+    pub links: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GitSettings {
+    #[serde(default = "default_network_timeout")]
+    pub network_timeout: u64,
+}
+
+impl Default for GitSettings {
+    fn default() -> Self {
+        Self {
+            network_timeout: default_network_timeout(),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EnvSettings {
+    #[serde(default)]
+    pub pass: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CleanupSettings {
+    #[serde(default)]
+    pub allow_ignored: Vec<String>,
+}
+
+fn default_target() -> String {
+    "main".to_string()
+}
+
+fn default_check_timeout() -> u64 {
+    1800
+}
+
+fn default_network_timeout() -> u64 {
+    300
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        toml::from_str("").expect("empty config parses")
+    }
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Config> {
+        let config: Config = toml::from_str(text).context("invalid wheelsdown.toml")?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.target.trim().is_empty() {
+            bail!("wheelsdown.toml: `target` is empty");
+        }
+        let mut names = Vec::new();
+        for check in &self.checks {
+            if check.name.trim().is_empty() || check.command.trim().is_empty() {
+                bail!("wheelsdown.toml: every check needs a `name` and a `command`");
+            }
+            if check.retries > 1 {
+                bail!("wheelsdown.toml: check `{}` has retries > 1", check.name);
+            }
+            if check.timeout == 0 {
+                bail!("wheelsdown.toml: check `{}` has timeout 0", check.name);
+            }
+            if names.contains(&check.name) {
+                bail!("wheelsdown.toml: check name `{}` is repeated", check.name);
+            }
+            names.push(check.name.clone());
+        }
+        Ok(())
+    }
+
+    /// Reads and validates the config committed in `commit`, or `None` when it has none.
+    pub fn at_commit(git: &Git, cwd: &Path, commit: &str) -> Result<Option<Config>> {
+        let spec = format!("{commit}:{FILE}");
+        if !git.raw(cwd, &["cat-file", "-e", &spec])?.success() {
+            return Ok(None);
+        }
+        let text = git.run(cwd, &["cat-file", "blob", &spec])?;
+        Config::parse(&text)
+            .with_context(|| format!("in {FILE} at {}", short(commit)))
+            .map(Some)
+    }
+}
+
+pub fn short(oid: &str) -> &str {
+    oid.get(..12).unwrap_or(oid)
+}

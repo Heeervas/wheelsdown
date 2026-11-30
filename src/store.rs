@@ -1,0 +1,178 @@
+//! Ticket files, sidecars and the two locks under `<git-common-dir>/wheelsdown/`.
+//!
+//! Ticket files are the single authority. Every write is atomic (temp file, fsync, rename,
+//! directory fsync) and happens under `queue.lock`. `run.lock` is held by the one worker that
+//! processes tickets; observers never take it.
+
+use crate::ticket::{TICKET_VERSION, Ticket};
+use anyhow::{Context, Result, bail};
+use rustix::io::{FdFlags, fcntl_setfd};
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+pub struct Store {
+    root: PathBuf,
+}
+
+impl Store {
+    pub fn open(root: PathBuf) -> Result<Store> {
+        for directory in ["tickets", "logs"] {
+            fs::create_dir_all(root.join(directory))
+                .with_context(|| format!("cannot create {}", root.join(directory).display()))?;
+        }
+        Ok(Store { root })
+    }
+
+    pub fn logs(&self) -> PathBuf {
+        self.root.join("logs")
+    }
+
+    pub fn run_lock_path(&self) -> PathBuf {
+        self.root.join("run.lock")
+    }
+
+    /// Runs `operation` while holding the short-lived queue lock.
+    pub fn with_queue_lock<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+        let file = lock_file(&self.root.join("queue.lock"))?;
+        file.lock().context("cannot lock the queue")?;
+        let result = operation();
+        drop(file);
+        result
+    }
+
+    /// Takes the run lock without waiting. The returned file must stay open while processing;
+    /// its descriptor is inheritable so children keep the lock alive if the worker dies.
+    pub fn try_run_lock(&self) -> Result<Option<File>> {
+        let file = lock_file(&self.run_lock_path())?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(error)) => return Err(error).context("cannot lock run.lock"),
+        }
+        fcntl_setfd(&file, FdFlags::empty()).context("cannot make run.lock inheritable")?;
+        Ok(Some(file))
+    }
+
+    /// Process ids with `run.lock` open (the worker and any child or orphan holding it).
+    pub fn lock_holders(&self) -> Vec<u32> {
+        let target = self.run_lock_path();
+        let mut holders = Vec::new();
+        let Ok(processes) = fs::read_dir("/proc") else {
+            return holders;
+        };
+        for process in processes.flatten() {
+            let Ok(pid) = process.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            let Ok(descriptors) = fs::read_dir(process.path().join("fd")) else {
+                continue;
+            };
+            let holds = descriptors
+                .flatten()
+                .any(|fd| fs::read_link(fd.path()).is_ok_and(|link| link == target));
+            if holds {
+                holders.push(pid);
+            }
+        }
+        holders
+    }
+
+    /// All tickets in admission order.
+    pub fn list(&self) -> Result<Vec<Ticket>> {
+        let mut tickets = Vec::new();
+        for entry in fs::read_dir(self.root.join("tickets"))? {
+            let path = entry?.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            tickets.push(read_ticket(&path)?);
+        }
+        tickets.sort_by_key(|ticket| ticket.seq);
+        Ok(tickets)
+    }
+
+    pub fn find(&self, id: &str) -> Result<Ticket> {
+        let suffix = format!("-{id}.json");
+        for entry in fs::read_dir(self.root.join("tickets"))? {
+            let path = entry?.path();
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if name.ends_with(&suffix) {
+                return read_ticket(&path);
+            }
+        }
+        bail!("no ticket with id {id}")
+    }
+
+    /// Atomically replaces the ticket file. Call under the queue lock.
+    pub fn save(&self, ticket: &Ticket) -> Result<()> {
+        let path = self.root.join("tickets").join(ticket.file_name());
+        let bytes = serde_json::to_vec_pretty(ticket)?;
+        write_atomic(&path, &bytes, 0o644)
+    }
+
+    fn sidecar_path(&self, id: &str) -> PathBuf {
+        self.root.join("tickets").join(format!("{id}.env"))
+    }
+
+    pub fn write_sidecar(&self, id: &str, values: &BTreeMap<String, String>) -> Result<()> {
+        write_atomic(&self.sidecar_path(id), &serde_json::to_vec(values)?, 0o600)
+    }
+
+    /// The frozen secret environment, or `None` when the sidecar is gone.
+    pub fn read_sidecar(&self, id: &str) -> Result<Option<BTreeMap<String, String>>> {
+        match fs::read(self.sidecar_path(id)) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub fn remove_sidecar(&self, id: &str) {
+        let _ = fs::remove_file(self.sidecar_path(id));
+    }
+}
+
+fn lock_file(path: &Path) -> Result<File> {
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("cannot open {}", path.display()))
+}
+
+fn read_ticket(path: &Path) -> Result<Ticket> {
+    let bytes = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let ticket: Ticket = serde_json::from_slice(&bytes)
+        .with_context(|| format!("cannot parse {}", path.display()))?;
+    if ticket.version != TICKET_VERSION {
+        bail!(
+            "{} has ticket version {}; this wheelsdown reads version {TICKET_VERSION}",
+            path.display(),
+            ticket.version
+        );
+    }
+    Ok(ticket)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+    let directory = path.parent().context("path has no parent")?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temporary = directory.join(format!(".{name}.tmp"));
+    let mut file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(mode)
+        .open(&temporary)
+        .with_context(|| format!("cannot write {}", temporary.display()))?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temporary, path).with_context(|| format!("cannot replace {}", path.display()))?;
+    File::open(directory)?.sync_all()?;
+    Ok(())
+}

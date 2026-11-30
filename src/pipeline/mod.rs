@@ -1,0 +1,389 @@
+//! One ticket from claim to terminal record: integrate, check, advance, push, prove.
+
+use crate::checks::{self, Verdict};
+use crate::config::{Config, short};
+use crate::git::Git;
+use crate::proc::Finished;
+use crate::repo::Repo;
+use crate::scratch;
+use crate::store::Store;
+use crate::ticket::{CleanupReport, Failure, Mode, Outcome, Phase, State, Ticket};
+use anyhow::Result;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
+
+mod advance;
+mod checking;
+mod deliver;
+mod integrate;
+
+/// How often a landing re-integrates because the target moved under it.
+const MAX_INTEGRATIONS: u32 = 3;
+/// Candidate refs kept for repro, besides tickets that still need them.
+const KEEP_CANDIDATES: usize = 20;
+
+/// Why a ticket stopped before its normal end.
+pub enum Halt {
+    /// Exit 1: conflict, failed checks, divergence, drift.
+    Refused {
+        message: String,
+        failure: Option<Box<Failure>>,
+        fix: Option<String>,
+    },
+    /// Exit 2: configuration or local error.
+    Error {
+        message: String,
+        fix: Option<String>,
+    },
+    /// Parked until `wheelsdown resume <id>`; the queue moves on.
+    Park(String),
+    /// Exit 4 once the target has moved locally: delivery not proven.
+    PushPending { message: String, unconfirmed: bool },
+}
+
+impl From<anyhow::Error> for Halt {
+    fn from(error: anyhow::Error) -> Self {
+        Halt::Error {
+            message: format!("{error:#}"),
+            fix: None,
+        }
+    }
+}
+
+fn refused(message: impl Into<String>, fix: Option<String>) -> Halt {
+    Halt::Refused {
+        message: message.into(),
+        failure: None,
+        fix,
+    }
+}
+
+fn error(message: impl Into<String>, fix: impl Into<String>) -> Halt {
+    Halt::Error {
+        message: message.into(),
+        fix: Some(fix.into()),
+    }
+}
+
+type Step<T> = std::result::Result<T, Halt>;
+
+enum Advance {
+    Done,
+    Moved,
+}
+
+enum Proof {
+    Delivered,
+    Absent(Option<String>),
+    Unknown(String),
+}
+
+pub struct Job<'a> {
+    store: &'a Store,
+    repo: &'a Repo,
+    ticket: Ticket,
+    git: Git,
+    secret: BTreeMap<String, String>,
+    config: Option<Config>,
+}
+
+/// Runs a claimed ticket to a terminal (or parked) record.
+pub fn process(store: &Store, repo: &Repo, ticket: Ticket) -> Result<()> {
+    let secret = match store.read_sidecar(&ticket.id)? {
+        Some(values) => values,
+        None if ticket.sidecar.is_empty() => BTreeMap::new(),
+        None => {
+            let names = ticket.sidecar.join(", ");
+            let message = format!(
+                "the frozen environment ({names}) is gone; run `wheelsdown resume {}` from a shell that has it",
+                ticket.id
+            );
+            return Job::new(store, repo, ticket, BTreeMap::new()).finish(Err(Halt::Park(message)));
+        }
+    };
+    let mut job = Job::new(store, repo, ticket, secret);
+    let result = job.run();
+    job.finish(result)
+}
+
+impl<'a> Job<'a> {
+    fn new(
+        store: &'a Store,
+        repo: &'a Repo,
+        ticket: Ticket,
+        secret: BTreeMap<String, String>,
+    ) -> Self {
+        let mut env = ticket.env.clone();
+        env.extend(ticket.git_env.clone());
+        for name in crate::envs::NETWORK {
+            if let Some(value) = secret.get(*name) {
+                env.insert(name.to_string(), value.clone());
+            }
+        }
+        let git = Git::new(env, Duration::from_secs(ticket.network_timeout));
+        Job {
+            store,
+            repo,
+            ticket,
+            git,
+            secret,
+            config: None,
+        }
+    }
+
+    fn run(&mut self) -> Step<()> {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            self.ticket.attempts = attempt;
+            self.integrate()?;
+            self.checks_without_drift()?;
+            self.set_phase(Phase::Checked)?;
+            if self.ticket.mode == Mode::Check {
+                return Ok(());
+            }
+            match self.advance()? {
+                Advance::Done => break,
+                Advance::Moved if attempt < MAX_INTEGRATIONS => {
+                    self.log("target moved during the landing; integrating again");
+                }
+                Advance::Moved => {
+                    return Err(refused(
+                        format!(
+                            "{} moved during each of {MAX_INTEGRATIONS} attempts",
+                            self.ticket.target
+                        ),
+                        Some("land again when the target is quieter".to_string()),
+                    ));
+                }
+            }
+        }
+        self.ticket.landed = self.ticket.candidate.clone();
+        self.set_phase(Phase::LandedLocal)?;
+        if self.ticket.remote.is_none() {
+            return self.set_phase(Phase::Verified);
+        }
+        self.deliver()
+    }
+
+    fn set_phase(&mut self, phase: Phase) -> Step<()> {
+        self.ticket.phase = phase;
+        self.log(phase.name());
+        self.save()
+    }
+
+    fn save(&mut self) -> Step<()> {
+        self.ticket.updated_at = crate::now();
+        let store = self.store;
+        let ticket = &self.ticket;
+        store.with_queue_lock(|| store.save(ticket))?;
+        Ok(())
+    }
+
+    fn log(&self, message: &str) {
+        eprintln!("[{}] {}", self.ticket.id, message);
+    }
+
+    /// Writes the terminal (or parked) record and releases what only a live ticket needs.
+    fn finish(mut self, result: Step<()>) -> Result<()> {
+        let landed_locally = self.ticket.landed.is_some();
+        let ticket = &mut self.ticket;
+        ticket.state = State::Done;
+        match result {
+            Ok(()) => {
+                if ticket.mode == Mode::Check {
+                    ticket.outcome = Some(Outcome::Checked);
+                    ticket.message = Some("checks passed on the candidate".to_string());
+                } else {
+                    ticket.outcome = Some(Outcome::Landed);
+                    ticket.message = Some(landed_message(ticket));
+                    ticket.cleanup = Some(kept_resources(ticket.keep));
+                }
+            }
+            Err(Halt::Park(message)) => {
+                ticket.state = State::NeedsResume;
+                ticket.message = Some(message);
+                ticket.fix = Some(format!("wheelsdown resume {}", ticket.id));
+            }
+            Err(halt) if landed_locally => push_pending(ticket, halt),
+            Err(Halt::Refused {
+                message,
+                failure,
+                fix,
+            }) => {
+                ticket.outcome = Some(Outcome::Refused);
+                ticket.message = Some(message);
+                ticket.failure = failure.map(|failure| *failure);
+                ticket.fix = fix;
+            }
+            Err(Halt::Error { message, fix }) => {
+                ticket.outcome = Some(Outcome::Error);
+                ticket.message = Some(message);
+                let generic = "fix the problem above, then land again";
+                ticket.fix = Some(fix.unwrap_or_else(|| generic.to_string()));
+            }
+            Err(Halt::PushPending { message, .. }) => {
+                ticket.outcome = Some(Outcome::Error);
+                ticket.message = Some(message);
+                ticket.fix = Some("land again".to_string());
+            }
+        }
+        self.log(&format!(
+            "{}: {}",
+            self.ticket
+                .outcome
+                .map_or("needs resume".to_string(), |o| format!("{o:?}")),
+            self.ticket.message.clone().unwrap_or_default()
+        ));
+        // Release first: an observer that sees the terminal record finds nothing left behind.
+        // A crash in between leaves a non-terminal ticket past `advancing`, which is parked.
+        if self.ticket.state == State::Done {
+            self.release();
+        }
+        self.save().map_err(halt_to_error)?;
+        Ok(())
+    }
+
+    fn release(&self) {
+        let cwd = &self.repo.common;
+        let ticket_ref = format!("refs/wheelsdown/tickets/{}", self.ticket.id);
+        let _ = self.git.raw(cwd, &["update-ref", "-d", &ticket_ref]);
+        let _ = self.git.raw(cwd, &["update-ref", "-d", &self.fetch_ref()]);
+        self.store.remove_sidecar(&self.ticket.id);
+        let _ = prune_candidates(self.store, &self.git, cwd);
+    }
+}
+
+fn pending(message: impl Into<String>) -> Halt {
+    Halt::PushPending {
+        message: message.into(),
+        unconfirmed: false,
+    }
+}
+
+fn unconfirmed(message: impl Into<String>) -> Halt {
+    Halt::PushPending {
+        message: message.into(),
+        unconfirmed: true,
+    }
+}
+
+/// Any stop after the local target moved is "landed locally, push pending": same ticket, exit 4.
+fn push_pending(ticket: &mut Ticket, halt: Halt) {
+    let (reason, is_unconfirmed, failure) = match halt {
+        Halt::PushPending {
+            message,
+            unconfirmed,
+        } => (message, unconfirmed, None),
+        Halt::Refused {
+            message, failure, ..
+        } => (message, false, failure),
+        Halt::Error { message, .. } | Halt::Park(message) => (message, false, None),
+    };
+    let landed = ticket.landed.clone().unwrap_or_default();
+    let remote = ticket.remote.clone().unwrap_or_default();
+    ticket.outcome = Some(if is_unconfirmed {
+        Outcome::PushUnconfirmed
+    } else {
+        Outcome::PushPending
+    });
+    let label = if is_unconfirmed {
+        "push unconfirmed"
+    } else {
+        "push pending"
+    };
+    ticket.message = Some(format!(
+        "landed locally at {} on `{}`; {label}: {reason}",
+        short(&landed),
+        ticket.target
+    ));
+    ticket.failure = failure.map(|failure| *failure);
+    ticket.fix = Some(format!(
+        "wheelsdown resume {} (by hand, only if the remote has not moved: git push {remote} {landed}:refs/heads/{})",
+        ticket.id, ticket.target
+    ));
+    ticket.cleanup = Some(CleanupReport::all_kept("delivery is not proven"));
+}
+
+fn landed_message(ticket: &Ticket) -> String {
+    let landed = ticket.landed.clone().unwrap_or_default();
+    let mut message = format!(
+        "landed `{}` on `{}` at {}",
+        ticket.branch,
+        ticket.target,
+        short(&landed)
+    );
+    if let Some(remote) = &ticket.remote {
+        message.push_str(&format!("; delivery to `{remote}` verified"));
+    }
+    message
+}
+
+fn kept_resources(keep: bool) -> CleanupReport {
+    if keep {
+        return CleanupReport::all_kept("--keep");
+    }
+    CleanupReport::all_kept("automatic cleanup is not available in this build; nothing was removed")
+}
+
+fn push_message(pushed: &Finished) -> String {
+    let text = network_message(pushed);
+    if text.is_empty() {
+        return "the remote does not have the commit".to_string();
+    }
+    text
+}
+
+fn network_message(finished: &Finished) -> String {
+    let mut text = finished.stderr_text();
+    if finished.timed_out {
+        text = format!("timed out. {text}");
+    }
+    text
+}
+
+fn halt_to_error(halt: Halt) -> anyhow::Error {
+    match halt {
+        Halt::Error { message, .. }
+        | Halt::Refused { message, .. }
+        | Halt::Park(message)
+        | Halt::PushPending { message, .. } => anyhow::anyhow!(message),
+    }
+}
+
+/// Keeps candidate refs for the last tickets and for any ticket that may still need its commit.
+fn prune_candidates(store: &Store, git: &Git, cwd: &Path) -> Result<()> {
+    let tickets = store.list()?;
+    let mut keep: Vec<String> = tickets
+        .iter()
+        .rev()
+        .take(KEEP_CANDIDATES)
+        .map(|ticket| ticket.id.clone())
+        .collect();
+    for ticket in &tickets {
+        let open = !ticket.is_terminal();
+        let undelivered = matches!(
+            ticket.outcome,
+            Some(Outcome::PushPending | Outcome::PushUnconfirmed)
+        );
+        if open || undelivered {
+            keep.push(ticket.id.clone());
+        }
+    }
+    let refs = git.run(
+        cwd,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/wheelsdown/candidates/",
+        ],
+    )?;
+    for name in refs.lines() {
+        let id = name.rsplit('/').next().unwrap_or_default();
+        if !keep.iter().any(|kept| kept == id) {
+            git.run(cwd, &["update-ref", "-d", name])?;
+        }
+    }
+    Ok(())
+}

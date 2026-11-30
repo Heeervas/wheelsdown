@@ -1,0 +1,202 @@
+//! The ticket: one authoritative record per submission, from admission to result.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const TICKET_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Land,
+    Check,
+}
+
+/// Who may act on the ticket next.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// Waiting for a worker.
+    Queued,
+    /// Claimed by the worker that holds the run lock.
+    Running,
+    /// Parked; only `wheelsdown resume <id>` continues it. The queue moves on.
+    NeedsResume,
+    /// Terminal: `outcome` is set.
+    Done,
+}
+
+/// The last step the worker journaled.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Queued,
+    Integrating,
+    Checking,
+    Checked,
+    Advancing,
+    LandedLocal,
+    Pushing,
+    Pushed,
+    Verified,
+    Cleaned,
+    Done,
+}
+
+impl Phase {
+    pub fn name(self) -> &'static str {
+        match self {
+            Phase::Queued => "queued",
+            Phase::Integrating => "integrating",
+            Phase::Checking => "checking",
+            Phase::Checked => "checked",
+            Phase::Advancing => "advancing",
+            Phase::LandedLocal => "landed locally",
+            Phase::Pushing => "pushing",
+            Phase::Pushed => "pushed",
+            Phase::Verified => "verified",
+            Phase::Cleaned => "cleaned",
+            Phase::Done => "done",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Landed,
+    Checked,
+    Refused,
+    Error,
+    PushPending,
+    PushUnconfirmed,
+}
+
+impl Outcome {
+    pub fn exit_code(self) -> i32 {
+        match self {
+            Outcome::Landed | Outcome::Checked => 0,
+            Outcome::Refused => 1,
+            Outcome::Error => 2,
+            Outcome::PushPending | Outcome::PushUnconfirmed => 4,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Failure {
+    pub check: String,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub last_lines: Vec<String>,
+    pub log: String,
+    pub repro: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Resource {
+    /// `removed`, `kept` or `absent`.
+    pub status: String,
+    pub reason: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct CleanupReport {
+    pub worktree: Resource,
+    pub branch: Resource,
+    pub remote_branch: Resource,
+}
+
+impl CleanupReport {
+    pub fn all_kept(reason: &str) -> Self {
+        let kept = || Resource {
+            status: "kept".to_string(),
+            reason: reason.to_string(),
+        };
+        Self {
+            worktree: kept(),
+            branch: kept(),
+            remote_branch: kept(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Ticket {
+    pub version: u32,
+    pub id: String,
+    pub seq: u64,
+    pub created_at: u64,
+    pub updated_at: u64,
+
+    // Intent, frozen at admission.
+    pub branch: String,
+    pub pinned: String,
+    pub target: String,
+    pub mode: Mode,
+    pub keep: bool,
+    pub note: Option<String>,
+    pub remote: Option<String>,
+    pub bootstrap: bool,
+    pub network_timeout: u64,
+    /// `env.pass` names examined at admission; their values live in the sidecar.
+    pub pass_names: Vec<String>,
+    /// Allowlisted, non-secret environment for checks and Git.
+    pub env: BTreeMap<String, String>,
+    /// Non-secret Git identity and config-location variables for wheelsdown's own Git.
+    pub git_env: BTreeMap<String, String>,
+    /// Names whose values were frozen in the `0600` sidecar.
+    pub sidecar: Vec<String>,
+
+    // Progress.
+    pub state: State,
+    pub phase: Phase,
+    pub worker_pid: Option<u32>,
+    pub attempts: u32,
+    pub rechecked: bool,
+    pub push_retried: bool,
+    pub flaky: bool,
+
+    // Frozen integration values.
+    pub comparison_base: Option<String>,
+    pub expected_local: Option<String>,
+    pub integration_base: Option<String>,
+    pub remote_base: Option<String>,
+    pub candidate: Option<String>,
+    pub landed: Option<String>,
+
+    // Result.
+    pub outcome: Option<Outcome>,
+    pub message: Option<String>,
+    pub failure: Option<Failure>,
+    pub fix: Option<String>,
+    pub checks_reused_from: Option<String>,
+    pub cleanup: Option<CleanupReport>,
+}
+
+impl Ticket {
+    /// Same intent means a resubmission attaches instead of queueing a duplicate.
+    pub fn same_intent(&self, other: &Ticket) -> bool {
+        self.branch == other.branch
+            && self.pinned == other.pinned
+            && self.target == other.target
+            && self.mode == other.mode
+            && self.keep == other.keep
+            && self.note == other.note
+            && self.remote == other.remote
+            && self.bootstrap == other.bootstrap
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        self.state == State::Done
+    }
+
+    /// Queued, or claimed by a worker that may have died; the run-lock holder decides which.
+    pub fn is_runnable(&self) -> bool {
+        matches!(self.state, State::Queued | State::Running)
+    }
+
+    pub fn file_name(&self) -> String {
+        format!("{:06}-{}.json", self.seq, self.id)
+    }
+}

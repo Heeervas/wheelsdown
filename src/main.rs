@@ -1,0 +1,118 @@
+//! wheelsdown: a local, account-free landing queue for Git.
+
+mod admit;
+mod checks;
+mod config;
+mod envs;
+mod git;
+mod pipeline;
+mod proc;
+mod repo;
+mod report;
+mod scratch;
+mod status;
+mod store;
+mod ticket;
+mod worker;
+
+use clap::{Parser, Subcommand};
+use report::CliError;
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(
+    name = "wheelsdown",
+    version,
+    about = "A local, account-free landing queue for Git"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Queue a branch and land it on the target.
+    Land(admit::LandArgs),
+    /// Attach to a ticket and print its result.
+    Wait {
+        id: String,
+        #[command(flatten)]
+        observe: admit::ObserveArgs,
+    },
+    /// Retry the push of a ticket that landed locally but is not delivered.
+    Resume {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resume cleanup from a recorded, verified landing.
+    Cleanup {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Queue, lock holder and recent results.
+    Status {
+        #[arg(long)]
+        json: bool,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Write a commented wheelsdown.toml template.
+    Init,
+    /// Manage the opt-in pre-push hook.
+    Guard {
+        #[arg(value_parser = ["install", "uninstall", "status"])]
+        action: String,
+    },
+    /// Print the embedded agent skill.
+    Skill,
+    #[command(name = "__worker", hide = true)]
+    Worker { common: PathBuf },
+    #[command(name = "__detach", hide = true)]
+    Detach { common: PathBuf },
+}
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+fn not_yet(name: &str) -> Result<i32, CliError> {
+    Err(CliError::new(
+        format!("`wheelsdown {name}` is not available in this build"),
+        "use `wheelsdown status` and the Git commands printed with the ticket",
+    ))
+}
+
+/// Background processes have no observer: report to their log and exit.
+fn exit_background(outcome: anyhow::Result<()>) -> ! {
+    if let Err(error) = outcome {
+        eprintln!("wheelsdown worker: {error:#}");
+        std::process::exit(report::EXIT_ERROR);
+    }
+    std::process::exit(0);
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let (result, as_json) = match &cli.command {
+        Command::Land(args) => (admit::land(args), args.observe.json),
+        Command::Wait { id, observe } => (admit::wait(id, observe), observe.json),
+        Command::Resume { json, .. } => (not_yet("resume"), *json),
+        Command::Cleanup { json, .. } => (not_yet("cleanup"), *json),
+        Command::Status { json, limit } => (status::status(*json, *limit), *json),
+        Command::Init => (not_yet("init"), false),
+        Command::Guard { .. } => (not_yet("guard"), false),
+        Command::Skill => (not_yet("skill"), false),
+        Command::Worker { common } => exit_background(worker::run(common)),
+        Command::Detach { common } => exit_background(worker::detach(common)),
+    };
+    let code = match result {
+        Ok(code) => code,
+        Err(error) => report::print_error(&error, as_json),
+    };
+    std::process::exit(code);
+}
