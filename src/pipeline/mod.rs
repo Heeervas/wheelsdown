@@ -15,8 +15,10 @@ use std::time::Duration;
 
 mod advance;
 mod checking;
+mod cleanup;
 mod deliver;
 mod integrate;
+mod receipt;
 
 /// How often a landing re-integrates because the target moved under it.
 const MAX_INTEGRATIONS: u32 = 3;
@@ -86,6 +88,8 @@ pub struct Job<'a> {
     git: Git,
     secret: BTreeMap<String, String>,
     config: Option<Config>,
+    /// Same-user processes the cleanup scan could not inspect.
+    uninspectable: Vec<u32>,
 }
 
 /// Runs a claimed ticket to a terminal (or parked) record.
@@ -103,7 +107,11 @@ pub fn process(store: &Store, repo: &Repo, ticket: Ticket) -> Result<()> {
         }
     };
     let mut job = Job::new(store, repo, ticket, secret);
-    let result = job.run();
+    let result = if job.ticket.phase == Phase::Queued {
+        job.run()
+    } else {
+        job.recover()
+    };
     job.finish(result)
 }
 
@@ -129,6 +137,7 @@ impl<'a> Job<'a> {
             git,
             secret,
             config: None,
+            uninspectable: Vec::new(),
         }
     }
 
@@ -138,7 +147,10 @@ impl<'a> Job<'a> {
             attempt += 1;
             self.ticket.attempts = attempt;
             self.integrate()?;
-            self.checks_without_drift()?;
+            if self.ticket.checks_reused_from.is_none() {
+                self.checks_without_drift()?;
+                self.record_receipt()?;
+            }
             self.set_phase(Phase::Checked)?;
             if self.ticket.mode == Mode::Check {
                 return Ok(());
@@ -161,12 +173,52 @@ impl<'a> Job<'a> {
         }
         self.ticket.landed = self.ticket.candidate.clone();
         self.set_phase(Phase::LandedLocal)?;
-        if self.ticket.remote.is_none() {
-            return self.set_phase(Phase::Verified);
-        }
-        self.deliver()
+        self.after_landing(false)
     }
 
+    /// Delivery (unless already verified), then cleanup.
+    fn after_landing(&mut self, readback_first: bool) -> Step<()> {
+        if self.ticket.phase < Phase::Verified {
+            if self.ticket.remote.is_some() {
+                self.deliver(readback_first)?;
+            } else {
+                self.set_phase(Phase::Verified)?;
+            }
+        }
+        self.cleanup()
+    }
+
+    /// Continues a ticket whose worker died (or that `resume`/`cleanup` re-queued) from what
+    /// Git shows: a target containing the candidate counts as advanced, a remote that has it
+    /// counts as pushed. Check-only tickets and tickets that cannot have moved the target
+    /// start over; that is safe because no effect happened yet.
+    fn recover(&mut self) -> Step<()> {
+        self.log(&format!("recovering from `{}`", self.ticket.phase.name()));
+        let may_have_written =
+            self.ticket.phase >= Phase::Advancing || self.ticket.landed.is_some();
+        if self.ticket.mode == Mode::Check || !may_have_written {
+            return self.run();
+        }
+        if let Some(candidate) = self.ticket.candidate.clone() {
+            let current = self.current_target()?;
+            let advanced = self
+                .git
+                .is_ancestor(&self.repo.common, &candidate, &current)?;
+            if advanced && self.ticket.landed.as_ref() != Some(&candidate) {
+                self.log("the target already contains the candidate: advanced");
+                self.ticket.landed = Some(candidate);
+                if self.ticket.phase < Phase::LandedLocal {
+                    self.set_phase(Phase::LandedLocal)?;
+                }
+            }
+        }
+        if self.ticket.landed.is_none() {
+            // Not advanced: integrate again; a receipt hit revalidates the inputs.
+            return self.run();
+        }
+        self.load_recorded_config()?;
+        self.after_landing(true)
+    }
     fn set_phase(&mut self, phase: Phase) -> Step<()> {
         self.ticket.phase = phase;
         self.log(phase.name());
@@ -198,13 +250,25 @@ impl<'a> Job<'a> {
                 } else {
                     ticket.outcome = Some(Outcome::Landed);
                     ticket.message = Some(landed_message(ticket));
-                    ticket.cleanup = Some(kept_resources(ticket.keep));
                 }
             }
             Err(Halt::Park(message)) => {
                 ticket.state = State::NeedsResume;
                 ticket.message = Some(message);
                 ticket.fix = Some(format!("wheelsdown resume {}", ticket.id));
+            }
+            // Delivery is proven; only cleanup stopped. Still a landing, never "push pending".
+            Err(halt) if ticket.phase >= Phase::Verified => {
+                let reason = halt_to_error(halt).to_string();
+                ticket.outcome = Some(Outcome::Landed);
+                ticket.message = Some(format!(
+                    "{}; cleanup stopped: {reason}",
+                    landed_message(ticket)
+                ));
+                ticket.cleanup = Some(CleanupReport::all_kept(&format!(
+                    "cleanup stopped: {reason}"
+                )));
+                ticket.fix = Some(format!("wheelsdown cleanup {}", ticket.id));
             }
             Err(halt) if landed_locally => push_pending(ticket, halt),
             Err(Halt::Refused {
@@ -237,7 +301,7 @@ impl<'a> Job<'a> {
             self.ticket.message.clone().unwrap_or_default()
         ));
         // Release first: an observer that sees the terminal record finds nothing left behind.
-        // A crash in between leaves a non-terminal ticket past `advancing`, which is parked.
+        // A crash in between leaves a non-terminal ticket that recovery re-observes.
         if self.ticket.state == State::Done {
             self.release();
         }
@@ -320,11 +384,13 @@ fn landed_message(ticket: &Ticket) -> String {
     message
 }
 
-fn kept_resources(keep: bool) -> CleanupReport {
-    if keep {
-        return CleanupReport::all_kept("--keep");
+/// Test hook: `WHEELSDOWN_TEST_CRASH_AFTER=<point>` kills the worker right after an effect
+/// and before its journal update, to prove recovery observes Git instead of the label.
+fn crash_point(point: &str) {
+    if std::env::var("WHEELSDOWN_TEST_CRASH_AFTER").as_deref() == Ok(point) {
+        eprintln!("wheelsdown: test crash after {point}");
+        std::process::exit(86);
     }
-    CleanupReport::all_kept("automatic cleanup is not available in this build; nothing was removed")
 }
 
 fn push_message(pushed: &Finished) -> String {

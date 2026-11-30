@@ -5,7 +5,7 @@ use crate::git::Git;
 use crate::repo::{Repo, local_git};
 use crate::report::{self, CliError};
 use crate::store::Store;
-use crate::ticket::{Mode, Phase, State, TICKET_VERSION, Ticket};
+use crate::ticket::{Mode, Outcome, Phase, State, TICKET_VERSION, Ticket};
 use crate::{envs, worker};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -122,6 +122,8 @@ pub fn land(args: &LandArgs) -> Result<i32, CliError> {
         fix: None,
         checks_reused_from: None,
         cleanup: None,
+        receipt_key: None,
+        cleanup_plan: None,
     };
     let (ticket, attached) =
         store.with_queue_lock(|| admit(&store, &git, &repo, proposal, &frozen.secret))?;
@@ -152,6 +154,83 @@ pub fn wait(id: &str, args: &ObserveArgs) -> Result<i32, CliError> {
     })?;
     worker::kick(&repo, &store)?;
     observe(&repo, &store, id, args)
+}
+
+/// What a re-queued ticket should do.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Again {
+    /// Continue delivery of a landing (or a parked ticket) from what Git shows.
+    Resume,
+    /// Retry cleanup of a recorded, verified landing.
+    Cleanup,
+}
+
+/// `resume <id>` and `cleanup <id>`: put a recorded ticket back in the queue, then observe it.
+pub fn requeue(id: &str, again: Again, args: &ObserveArgs) -> Result<i32, CliError> {
+    let cwd = std::env::current_dir().map_err(anyhow::Error::from)?;
+    let repo = Repo::discover(&cwd)?;
+    let store = Store::open(repo.state())?;
+    let ticket = store
+        .with_queue_lock(|| prepare_requeue(&store, id, again))
+        .map_err(|error| {
+            CliError::new(
+                format!("{error:#}"),
+                "run `wheelsdown status` to list tickets",
+            )
+        })?;
+    if let Some(ticket) = ticket {
+        return Ok(report::print_ticket(&ticket, args.json));
+    }
+    eprintln!("wheelsdown: ticket {id} queued again; reattach with: wheelsdown wait {id}");
+    worker::kick(&repo, &store)?;
+    observe(&repo, &store, id, args)
+}
+
+/// Re-queues the ticket, or returns it unchanged when there is nothing to do.
+fn prepare_requeue(store: &Store, id: &str, again: Again) -> anyhow::Result<Option<Ticket>> {
+    let mut ticket = store.find(id)?;
+    let undelivered = matches!(
+        ticket.outcome,
+        Some(Outcome::PushPending | Outcome::PushUnconfirmed)
+    );
+    let eligible = match again {
+        Again::Resume => ticket.state == State::NeedsResume || undelivered,
+        Again::Cleanup => {
+            if ticket.outcome != Some(Outcome::Landed) || ticket.mode != Mode::Land {
+                anyhow::bail!(
+                    "ticket {id} is not a verified landing; cleanup only continues a recorded, verified landing"
+                );
+            }
+            true
+        }
+    };
+    if !eligible {
+        // Running tickets recover on the next kick; finished ones have nothing to resume.
+        return Ok(if ticket.is_terminal() {
+            Some(ticket)
+        } else {
+            None
+        });
+    }
+    if again == Again::Cleanup {
+        ticket.keep = false;
+    }
+    // The resumer's environment supplies values that were never persisted.
+    let frozen = envs::freeze(&ticket.pass_names);
+    ticket.sidecar = frozen.secret.keys().cloned().collect();
+    if !frozen.secret.is_empty() {
+        store.write_sidecar(&ticket.id, &frozen.secret)?;
+    }
+    ticket.state = State::Queued;
+    ticket.push_retried = false;
+    ticket.outcome = None;
+    ticket.message = None;
+    ticket.failure = None;
+    ticket.fix = None;
+    ticket.cleanup = None;
+    ticket.updated_at = crate::now();
+    store.save(&ticket)?;
+    Ok(None)
 }
 
 fn current_branch(git: &Git, cwd: &Path) -> Result<String, CliError> {

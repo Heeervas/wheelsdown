@@ -6,7 +6,7 @@ use std::fs;
 use support::{CHECKED, Fixture};
 
 #[test]
-fn remote_ahead_is_integrated_and_checks_diff_against_the_local_base() {
+fn remote_first_landing_reuses_receipts_and_retires_the_slice() {
     let fx = Fixture::new(Some(CHECKED));
     let local_base = fx.rev("main");
     // Someone else delivered a code change that local main does not have yet.
@@ -22,12 +22,18 @@ fn remote_ahead_is_integrated_and_checks_diff_against_the_local_base() {
     fx.git(&other, &["push", "-q", "origin", "main"]);
     let remote_tip = fx.remote_main();
     let pinned = fx.branch("docs", "notes.md", "only markdown\n");
+    fx.git(&fx.root.join("wt-docs"), &["push", "-q", "origin", "docs"]);
     fx.script(
-        "git diff --name-only \"$WHEELSDOWN_BASE\" \"$WHEELSDOWN_CANDIDATE\" > \"$0.diff\"
+        "echo run >> \"$0.runs\"
+         git diff --name-only \"$WHEELSDOWN_BASE\" \"$WHEELSDOWN_CANDIDATE\" > \"$0.diff\"
          echo \"$WHEELSDOWN_BASE $WHEELSDOWN_INTEGRATION_BASE\" > \"$0.bases\"",
     );
 
+    // A different note is a different merge intent: its receipt is not reused.
+    let other_note = fx.run(&["land", "docs", "--check", "--note", "other", "--json"]);
+    assert_eq!(other_note.code, 0, "{}", other_note.stderr);
     let checked = fx.run(&["land", "docs", "--check", "--note", "docs", "--json"]);
+    assert_eq!(checked.json["checks_reused"], false);
     assert_eq!(checked.code, 0, "{}", checked.stderr);
     assert_eq!(checked.field("outcome"), "checked");
     assert_eq!(
@@ -40,6 +46,11 @@ fn remote_ahead_is_integrated_and_checks_diff_against_the_local_base() {
     assert_eq!(landed.code, 0, "{}", landed.stderr);
     assert_eq!(landed.field("outcome"), "landed");
     assert_eq!(landed.field("pinned"), pinned);
+    // The landing restores the exact merge commit the --check run passed on.
+    assert_eq!(landed.field("reused_from"), checked.field("id"));
+    assert_eq!(landed.field("landed"), checked.field("candidate"));
+    let runs = fs::read_to_string(fx.root.join("check.sh.runs")).unwrap();
+    assert_eq!(runs, "run\nrun\n", "the landing ran no checks");
     let tip = fx.rev("main");
     assert_eq!(landed.field("landed"), tip);
     assert_eq!(fx.remote_main(), tip, "delivered to the push endpoint");
@@ -55,7 +66,15 @@ fn remote_ahead_is_integrated_and_checks_diff_against_the_local_base() {
         diff.contains("code.rs") && diff.contains("notes.md"),
         "{diff}"
     );
-    assert_eq!(landed.json["cleanup"]["worktree"]["status"], "kept");
+    for resource in ["worktree", "branch", "remote_branch"] {
+        assert_eq!(
+            landed.json["cleanup"][resource]["status"], "removed",
+            "{resource}"
+        );
+    }
+    assert!(!fx.root.join("wt-docs").exists());
+    assert!(fx.git(&fx.repo, &["branch", "--list", "docs"]).is_empty());
+    assert!(fx.git(&fx.remote, &["branch", "--list", "docs"]).is_empty());
 }
 
 #[test]
@@ -220,6 +239,13 @@ fn an_unreachable_push_endpoint_is_push_unconfirmed() {
     assert!(fx.is_ancestor(&pinned, &fx.rev("main")));
     assert_eq!(fx.remote_main(), before);
     assert_eq!(result.json["cleanup"]["branch"]["status"], "kept");
+
+    // Once the endpoint works again, `resume` reads it back and delivers the same landing.
+    fx.git(&fx.repo, &["config", "--unset", "remote.origin.pushurl"]);
+    let resumed = fx.run(&["resume", id, "--json"]);
+    assert_eq!(resumed.code, 0, "{}", resumed.stderr);
+    assert_eq!(resumed.field("outcome"), "landed");
+    assert_eq!(fx.remote_main(), result.field("landed"));
 }
 
 #[test]

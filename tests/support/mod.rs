@@ -173,6 +173,31 @@ impl Fixture {
         }
     }
 
+    /// Polls `condition` for up to a minute.
+    pub fn wait_until(&self, what: &str, condition: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !condition() {
+            assert!(Instant::now() < deadline, "timed out waiting until {what}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// The ticket's JSON as `status --json` reports it (queue or recent).
+    pub fn ticket(&self, id: &str) -> Value {
+        let status = self.run(&["status", "--json", "--limit", "100"]).json;
+        let lists = [&status["queue"], &status["recent"]];
+        lists
+            .iter()
+            .flat_map(|list| list.as_array().cloned().unwrap_or_default())
+            .find(|ticket| ticket["id"] == id)
+            .unwrap_or(Value::Null)
+    }
+
+    pub fn lock_holders(&self) -> usize {
+        let status = self.run(&["status", "--json"]).json;
+        status["lock_holders"].as_array().map_or(0, Vec::len)
+    }
+
     pub fn touch(&self, name: &str) {
         fs::write(self.marker(name), "").unwrap();
     }

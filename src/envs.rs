@@ -27,6 +27,7 @@ const GIT_IDENTITY: &[&str] = &[
 /// Needed by network Git; kept only in the sidecar.
 pub const NETWORK: &[&str] = &[
     "SSH_AUTH_SOCK",
+    "DBUS_SESSION_BUS_ADDRESS",
     "GIT_SSH",
     "GIT_SSH_COMMAND",
     "HTTP_PROXY",

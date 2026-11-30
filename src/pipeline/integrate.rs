@@ -25,6 +25,17 @@ impl Job<'_> {
         let base = self.integration_base(&local, remote_tip)?;
         self.ticket.integration_base = Some(base.clone());
         self.load_config(&base)?;
+        self.ticket.checks_reused_from = None;
+        self.ticket.receipt_key = self.receipt_key();
+        if let Some((candidate, from)) = self.reusable_candidate(&base)? {
+            scratch::reset(&self.git, self.repo, &candidate, &self.links())?;
+            self.log(&format!("checks reused from {from}"));
+            self.ticket.checks_reused_from = Some(from);
+            self.ticket.candidate = Some(candidate.clone());
+            self.keep_candidate(&candidate)?;
+            self.save()?;
+            return Ok(());
+        }
         scratch::reset(&self.git, self.repo, &base, &self.links())?;
         let candidate = self.merge_pinned(&base)?;
         self.keep_candidate(&candidate)?;
@@ -104,6 +115,26 @@ impl Job<'_> {
                 "reconcile `{target}` with `{name}/{target}` by hand (wheelsdown never forces), then land again"
             )),
         ))
+    }
+
+    /// Config for a ticket recovered after its integration: the one committed at its
+    /// integration base (or the candidate's with `--bootstrap`); defaults if none is readable.
+    pub(super) fn load_recorded_config(&mut self) -> Step<()> {
+        if self.config.is_some() {
+            return Ok(());
+        }
+        let cwd = &self.repo.common;
+        let mut found = None;
+        if let Some(base) = self.ticket.integration_base.clone() {
+            found = Config::at_commit(&self.git, cwd, &base).ok().flatten();
+        }
+        if found.is_none() && self.ticket.bootstrap {
+            found = Config::at_commit(&self.git, cwd, &self.ticket.pinned)
+                .ok()
+                .flatten();
+        }
+        self.config = Some(found.unwrap_or_default());
+        Ok(())
     }
 
     pub(super) fn load_config(&mut self, base: &str) -> Step<()> {

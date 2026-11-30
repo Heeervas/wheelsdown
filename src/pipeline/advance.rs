@@ -55,6 +55,9 @@ impl Job<'_> {
                 .git
                 .raw(&cwd, &["update-ref", &target_ref, &candidate, &expected])?,
         };
+        if attempt.success() {
+            crash_point("advance");
+        }
         let after = self.current_target()?;
         if !attempt.success() {
             if self.git.is_ancestor(&cwd, &candidate, &after)? {

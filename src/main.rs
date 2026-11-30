@@ -43,14 +43,14 @@ enum Command {
     /// Retry the push of a ticket that landed locally but is not delivered.
     Resume {
         id: String,
-        #[arg(long)]
-        json: bool,
+        #[command(flatten)]
+        observe: admit::ObserveArgs,
     },
     /// Resume cleanup from a recorded, verified landing.
     Cleanup {
         id: String,
-        #[arg(long)]
-        json: bool,
+        #[command(flatten)]
+        observe: admit::ObserveArgs,
     },
     /// Queue, lock holder and recent results.
     Status {
@@ -101,8 +101,14 @@ fn main() {
     let (result, as_json) = match &cli.command {
         Command::Land(args) => (admit::land(args), args.observe.json),
         Command::Wait { id, observe } => (admit::wait(id, observe), observe.json),
-        Command::Resume { json, .. } => (not_yet("resume"), *json),
-        Command::Cleanup { json, .. } => (not_yet("cleanup"), *json),
+        Command::Resume { id, observe } => (
+            admit::requeue(id, admit::Again::Resume, observe),
+            observe.json,
+        ),
+        Command::Cleanup { id, observe } => (
+            admit::requeue(id, admit::Again::Cleanup, observe),
+            observe.json,
+        ),
         Command::Status { json, limit } => (status::status(*json, *limit), *json),
         Command::Init => (not_yet("init"), false),
         Command::Guard { .. } => (not_yet("guard"), false),

@@ -172,6 +172,20 @@ pub struct Ticket {
     pub fix: Option<String>,
     pub checks_reused_from: Option<String>,
     pub cleanup: Option<CleanupReport>,
+    /// Receipt key of the current integration, computed before merging.
+    #[serde(default)]
+    pub receipt_key: Option<String>,
+    /// Exact resources cleanup decided to remove, journaled before removing any of them.
+    #[serde(default)]
+    pub cleanup_plan: Option<CleanupPlan>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct CleanupPlan {
+    pub worktree: Option<String>,
+    pub worktree_head: Option<String>,
+    pub branch: Option<String>,
+    pub remote_branch: Option<String>,
 }
 
 impl Ticket {

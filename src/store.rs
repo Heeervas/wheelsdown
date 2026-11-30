@@ -12,6 +12,20 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// The worker's open `run.lock`, while it holds the lock.
+static RUN_LOCK: Mutex<Option<File>> = Mutex::new(None);
+
+/// A stored passing check result, re-validated on use.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Receipt {
+    pub version: u32,
+    pub digest: String,
+    pub candidate: String,
+    pub ticket: String,
+    pub created_at: u64,
+}
 
 pub struct Store {
     root: PathBuf,
@@ -43,17 +57,30 @@ impl Store {
         result
     }
 
-    /// Takes the run lock without waiting. The returned file must stay open while processing;
-    /// its descriptor is inheritable so children keep the lock alive if the worker dies.
-    pub fn try_run_lock(&self) -> Result<Option<File>> {
+    /// Takes the run lock without waiting; `false` when another process holds it. The
+    /// descriptor is inheritable so children keep the lock alive if the worker dies.
+    pub fn try_run_lock(&self) -> Result<bool> {
         let file = lock_file(&self.run_lock_path())?;
         match file.try_lock() {
             Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::WouldBlock) => return Ok(false),
             Err(TryLockError::Error(error)) => return Err(error).context("cannot lock run.lock"),
         }
         fcntl_setfd(&file, FdFlags::empty()).context("cannot make run.lock inheritable")?;
-        Ok(Some(file))
+        *RUN_LOCK.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(file);
+        Ok(true)
+    }
+
+    pub fn receipt(&self, digest: &str) -> Option<Receipt> {
+        let bytes = fs::read(self.root.join("receipts").join(format!("{digest}.json"))).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    pub fn write_receipt(&self, receipt: &Receipt) -> Result<()> {
+        let directory = self.root.join("receipts");
+        fs::create_dir_all(&directory)?;
+        let path = directory.join(format!("{}.json", receipt.digest));
+        write_atomic(&path, &serde_json::to_vec_pretty(receipt)?, 0o644)
     }
 
     /// Process ids with `run.lock` open (the worker and any child or orphan holding it).
@@ -133,6 +160,32 @@ impl Store {
     pub fn remove_sidecar(&self, id: &str) {
         let _ = fs::remove_file(self.sidecar_path(id));
     }
+}
+
+/// Closes the run lock (never an explicit unlock): an orphaned child keeps it alive.
+pub fn release_run_lock() {
+    RUN_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take();
+}
+
+/// Runs `operation` with the run-lock descriptor marked close-on-exec, so the processes it
+/// starts do not inherit the lock. Used for network Git: credential caches and ssh
+/// ControlPersist masters outlive the command and would otherwise block the queue. That is
+/// safe because every push retry and recovery reads the remote back first. Checks and local
+/// effectful Git keep inheriting the lock; a check that starts a daemon escaping its process
+/// group (setsid) keeps the queue blocked until the daemon exits, and `status` shows its PID.
+pub fn without_run_lock_inheritance<T>(operation: impl FnOnce() -> T) -> T {
+    let guard = RUN_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(file) = guard.as_ref() {
+        let _ = fcntl_setfd(file, FdFlags::CLOEXEC);
+    }
+    let result = operation();
+    if let Some(file) = guard.as_ref() {
+        let _ = fcntl_setfd(file, FdFlags::empty());
+    }
+    result
 }
 
 fn lock_file(path: &Path) -> Result<File> {

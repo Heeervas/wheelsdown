@@ -3,7 +3,7 @@
 use crate::pipeline;
 use crate::repo::Repo;
 use crate::store::Store;
-use crate::ticket::{Phase, State, Ticket};
+use crate::ticket::{State, Ticket};
 use anyhow::{Context, Result};
 use std::fs::OpenOptions;
 use std::path::Path;
@@ -56,12 +56,11 @@ pub fn run(common: &Path) -> Result<()> {
     let repo = Repo::from_common(common)?;
     let store = Store::open(repo.state())?;
     loop {
-        let Some(lock) = store.try_run_lock()? else {
+        if !store.try_run_lock()? {
             return Ok(());
-        };
+        }
         drain(&store, &repo)?;
-        // Closing (not unlocking) the descriptor: an orphaned child keeps the lock alive.
-        drop(lock);
+        crate::store::release_run_lock();
         let waiting = store
             .list()?
             .iter()
@@ -84,31 +83,17 @@ fn drain(store: &Store, repo: &Repo) -> Result<()> {
 }
 
 /// Takes the oldest runnable ticket. A `running` ticket seen while we hold the run lock was
-/// claimed by a worker that died: before the target could have moved it starts over; after
-/// that it is parked for `wheelsdown resume`, never replayed blindly.
+/// claimed by a worker that died; the pipeline recovers it from what Git shows, not from its
+/// phase label.
 fn claim(store: &Store) -> Result<Option<Ticket>> {
     store.with_queue_lock(|| {
-        loop {
-            let Some(mut ticket) = store.list()?.into_iter().find(Ticket::is_runnable) else {
-                return Ok(None);
-            };
-            let target_may_have_moved = ticket.phase >= Phase::Advancing || ticket.landed.is_some();
-            if ticket.state == State::Running && target_may_have_moved {
-                ticket.state = State::NeedsResume;
-                ticket.message = Some(format!(
-                    "the worker stopped during `{}`; run `wheelsdown resume {}`",
-                    ticket.phase.name(),
-                    ticket.id
-                ));
-                ticket.fix = Some(format!("wheelsdown resume {}", ticket.id));
-                store.save(&ticket)?;
-                continue;
-            }
-            ticket.state = State::Running;
-            ticket.worker_pid = Some(std::process::id());
-            ticket.updated_at = crate::now();
-            store.save(&ticket)?;
-            return Ok(Some(ticket));
-        }
+        let Some(mut ticket) = store.list()?.into_iter().find(Ticket::is_runnable) else {
+            return Ok(None);
+        };
+        ticket.state = State::Running;
+        ticket.worker_pid = Some(std::process::id());
+        ticket.updated_at = crate::now();
+        store.save(&ticket)?;
+        Ok(Some(ticket))
     })
 }

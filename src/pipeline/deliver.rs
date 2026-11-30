@@ -3,14 +3,26 @@
 use super::*;
 
 impl Job<'_> {
-    pub(super) fn deliver(&mut self) -> Step<()> {
+    /// Pushes the landed commit and proves it arrived. With `readback_first` (recovery and
+    /// resume) the remote is read before any push, so an accepted push is never repeated.
+    pub(super) fn deliver(&mut self, readback_first: bool) -> Step<()> {
         let remote = self.ticket.remote.clone().unwrap_or_default();
         let url = self
             .git
             .run(&self.repo.common, &["remote", "get-url", "--push", &remote])?;
-        self.set_phase(Phase::Pushing)?;
         let landed = self.ticket.landed.clone().unwrap_or_default();
+        if readback_first {
+            match self.prove(&url, &landed)? {
+                Proof::Delivered => return self.set_phase(Phase::Verified),
+                Proof::Unknown(message) => return Err(unconfirmed(message)),
+                Proof::Absent(_) => {}
+            }
+        }
+        self.set_phase(Phase::Pushing)?;
         let pushed = self.push(&remote, &landed)?;
+        if pushed.success() {
+            crash_point("push");
+        }
         let remote_tip = match self.prove(&url, &landed)? {
             Proof::Delivered => return self.set_phase(Phase::Verified),
             Proof::Unknown(message) => return Err(unconfirmed(message)),

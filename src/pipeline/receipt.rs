@@ -1,0 +1,106 @@
+//! Receipts: a passing check result keyed by everything that could change it. The key is
+//! computed before merging, so a later ticket with the same intent restores the exact checked
+//! commit instead of re-merging (a regenerated merge commit would never match).
+
+use super::*;
+use crate::store::Receipt;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+const RECEIPT_VERSION: u32 = 1;
+
+fn digest(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+impl Job<'_> {
+    /// The receipt key for the current integration, or `None` when an input cannot be
+    /// observed (unknown coverage means the checks run).
+    pub(super) fn receipt_key(&self) -> Option<String> {
+        let config = self.config();
+        let home = self.ticket.env.get("HOME").map(String::as_str);
+        let inputs = checks::input_paths(config, &self.repo.main, home);
+        let fingerprint = checks::fingerprint(&inputs).ok()?;
+        let git_version = self.git.run(&self.repo.common, &["--version"]).ok()?;
+        let shell = std::fs::canonicalize("/bin/sh").ok()?;
+        // `env.pass` values may be secret: only their digests enter the key.
+        let pass: BTreeMap<&String, Option<String>> = config
+            .env
+            .pass
+            .iter()
+            .map(|name| (name, self.secret.get(name).map(|value| digest(value))))
+            .collect();
+        let environment = json!({
+            "env": self.ticket.env,
+            "pass": pass,
+            "git": git_version,
+            "sh": shell,
+        });
+        let ticket = &self.ticket;
+        let key = json!({
+            "version": RECEIPT_VERSION,
+            "branch": ticket.branch,
+            "note": ticket.note,
+            "target": ticket.target,
+            "comparison_base": ticket.comparison_base,
+            "integration_base": ticket.integration_base,
+            "pinned": ticket.pinned,
+            "remote_base": ticket.remote_base,
+            "config": config,
+            "environment": digest(&environment.to_string()),
+            "inputs": fingerprint,
+        });
+        Some(digest(&key.to_string()))
+    }
+
+    fn receipt_ref(key: &str) -> String {
+        format!("refs/wheelsdown/receipts/{key}")
+    }
+
+    /// The candidate a matching receipt passed on, re-validated: its ref still points at it
+    /// and it contains both the integration base and the pinned commit.
+    pub(super) fn reusable_candidate(&self, base: &str) -> Step<Option<(String, String)>> {
+        let Some(key) = self.ticket.receipt_key.as_deref() else {
+            return Ok(None);
+        };
+        let Some(receipt) = self.store.receipt(key) else {
+            return Ok(None);
+        };
+        let cwd = &self.repo.common;
+        let kept = self.git.resolve(cwd, &Self::receipt_ref(key))?;
+        if kept.as_deref() != Some(receipt.candidate.as_str()) {
+            return Ok(None);
+        }
+        let contains_base = self.git.is_ancestor(cwd, base, &receipt.candidate)?;
+        let contains_tip = self
+            .git
+            .is_ancestor(cwd, &self.ticket.pinned, &receipt.candidate)?;
+        if !contains_base || !contains_tip {
+            return Ok(None);
+        }
+        Ok(Some((receipt.candidate, receipt.ticket)))
+    }
+
+    /// Stores a receipt for checks that passed cleanly. A pass that needed a retry is flaky
+    /// and never reusable.
+    pub(super) fn record_receipt(&mut self) -> Step<()> {
+        let Some(key) = self.ticket.receipt_key.clone() else {
+            return Ok(());
+        };
+        if self.ticket.flaky {
+            return Ok(());
+        }
+        let candidate = self.ticket.candidate.clone().unwrap_or_default();
+        let name = Self::receipt_ref(&key);
+        self.git
+            .run(&self.repo.common, &["update-ref", &name, &candidate])?;
+        self.store.write_receipt(&Receipt {
+            version: RECEIPT_VERSION,
+            digest: key,
+            candidate,
+            ticket: self.ticket.id.clone(),
+            created_at: crate::now(),
+        })?;
+        Ok(())
+    }
+}

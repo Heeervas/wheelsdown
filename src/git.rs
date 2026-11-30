@@ -71,7 +71,10 @@ impl Git {
     ) -> Result<Finished> {
         let mut command = self.command(cwd, args);
         command.envs(extra.iter().copied());
-        proc::run(&mut command, Sink::Capture, Some(self.network_timeout))
+        let timeout = Some(self.network_timeout);
+        crate::store::without_run_lock_inheritance(|| {
+            proc::run(&mut command, Sink::Capture, timeout)
+        })
     }
 
     /// Runs Git and returns trimmed stdout; fails with Git's message on any error.
@@ -138,6 +141,7 @@ pub fn checked(args: &[&str], finished: &Finished) -> Result<()> {
 #[derive(Debug, Default, Clone)]
 pub struct Worktree {
     pub path: PathBuf,
+    pub head: Option<String>,
     pub branch: Option<String>,
     pub detached: bool,
     pub bare: bool,
@@ -156,6 +160,8 @@ fn parse_worktrees(text: &str) -> Vec<Worktree> {
         let entry = current.get_or_insert_with(Worktree::default);
         if let Some(path) = field.strip_prefix("worktree ") {
             entry.path = PathBuf::from(path);
+        } else if let Some(head) = field.strip_prefix("HEAD ") {
+            entry.head = Some(head.to_string());
         } else if let Some(branch) = field.strip_prefix("branch ") {
             entry.branch = Some(branch.to_string());
         } else if field == "detached" {

@@ -101,6 +101,7 @@ pub fn ticket_json(ticket: &Ticket) -> Value {
         "checks_reused": ticket.checks_reused_from.is_some(),
         "reused_from": ticket.checks_reused_from,
         "flaky": ticket.flaky,
+        "worker_pid": ticket.worker_pid,
         "cleanup": ticket.cleanup,
         "failure": ticket.failure,
         "message": ticket.message,
