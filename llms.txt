@@ -1,0 +1,40 @@
+# wheelsdown
+
+> wheelsdown is a local, account-free landing queue for Git. It lands branches on `main` one at a time and runs the checks on the exact result, with no server, forge or account. It is Linux-only in v0.1 and MIT-licensed.
+
+### Key facts for agents
+
+- **Install** (Linux, x86_64 or aarch64, release binary to `~/.local/bin`):
+  `curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/Heeervas/wheelsdown/v0.1.0/install.sh | sh`
+- **Main command:** `wheelsdown land <branch>`. Options: `--check` runs the checks and reports without moving the target; `--keep` lands but keeps the worktree, local branch and remote branch; `--json` prints one JSON object on stdout, with progress on stderr.
+- **A shell timeout does not stop a land.** The ticket id and a `wheelsdown wait <id>` command are printed to stderr first. Run `wheelsdown wait <id>` to reattach.
+- **Exit codes** (from the README table):
+  - `0`: Landed (or, with `--check`, the checks passed).
+  - `1`: Refused: conflict, checks failed, or the local and remote target diverged.
+  - `2`: Usage, configuration or local error. The output includes a `fix`.
+  - `3`: Pending: the observer detached, or the ticket waits for resume. It keeps running; use the command in the result (`wheelsdown wait <id>` or `resume <id>`).
+  - `4`: Landed locally, delivery not proven (push pending or unconfirmed). Use `wheelsdown resume <id>`.
+- **Checks** come from `wheelsdown.toml` as committed on the target branch, not from the candidate. The candidate's own code still runs inside those checks, with your permissions.
+- **Trust:** checks execute the candidate's scripts, tests and build files with your permissions. The environment is restricted, not sandboxed. Land only branches whose code you would run yourself.
+- **Agent skill:** `wheelsdown skill` prints the agent skill.
+
+## Docs
+
+Raw Markdown from the `main` branch.
+
+- [README](https://raw.githubusercontent.com/Heeervas/wheelsdown/main/README.md): install, quickstart, command and config reference, exit codes, safety guarantees.
+- [How it works](https://raw.githubusercontent.com/Heeervas/wheelsdown/main/docs/how-it-works.md): pipeline and recovery, checks environment, receipts, push, cleanup eligibility, state.
+- [Agent skill](https://raw.githubusercontent.com/Heeervas/wheelsdown/main/skills/wheelsdown/SKILL.md): the skill that `wheelsdown skill` prints.
+- [Changelog](https://raw.githubusercontent.com/Heeervas/wheelsdown/main/CHANGELOG.md): release notes.
+- [Contributing](https://raw.githubusercontent.com/Heeervas/wheelsdown/main/AGENTS.md): layout, gates and safety rules for contributors.
+
+## Translations
+
+- [README in Spanish](https://raw.githubusercontent.com/Heeervas/wheelsdown/main/README.es.md)
+- [README in Simplified Chinese](https://raw.githubusercontent.com/Heeervas/wheelsdown/main/README.zh-CN.md)
+
+## Project
+
+- [Repository](https://github.com/Heeervas/wheelsdown): source code.
+- [Releases](https://github.com/Heeervas/wheelsdown/releases): pinned binaries with `.sha256` checksums.
+- [Installer](https://raw.githubusercontent.com/Heeervas/wheelsdown/main/install.sh): the `install.sh` script; the README's release one-liner pins its v0.1.0 copy.
