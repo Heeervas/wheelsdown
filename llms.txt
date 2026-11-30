@@ -6,16 +6,15 @@
 
 - **Install** (Linux, x86_64 or aarch64, release binary to `~/.local/bin`):
   `curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/Heeervas/wheelsdown/v0.1.0/install.sh | sh`
-- **Main command:** `wheelsdown land <branch>`. Options: `--check` runs the checks and reports without moving the target; `--keep` lands but keeps the worktree, local branch and remote branch; `--json` prints one JSON object on stdout, with progress on stderr.
+- **Main command:** `wheelsdown land <branch>`. Options: `--check` runs the checks, or reuses a matching passing result, and reports without moving the target; `--keep` lands but keeps the worktree, local branch and remote branch; `--json` prints one JSON object on stdout, with progress on stderr.
 - **A shell timeout does not stop a land.** The ticket id and a `wheelsdown wait <id>` command are printed to stderr first. Run `wheelsdown wait <id>` to reattach.
 - **Exit codes** (from the README table):
   - `0`: Landed (or, with `--check`, the checks passed).
   - `1`: Refused: conflict, checks failed, or the local and remote target diverged.
   - `2`: Usage, configuration or local error. The output includes a `fix`.
-  - `3`: Pending: the observer detached, or the ticket waits for resume. It keeps running; use the command in the result (`wheelsdown wait <id>` or `resume <id>`).
+  - `3`: Pending: either the observer detached and the ticket keeps running, or the ticket is parked until `resume` and nothing runs. Run the `again` command from the result: `wheelsdown wait <id>` or `wheelsdown resume <id>`.
   - `4`: Landed locally, delivery not proven (push pending or unconfirmed). Use `wheelsdown resume <id>`.
-- **Checks** come from `wheelsdown.toml` as committed on the target branch, not from the candidate. The candidate's own code still runs inside those checks, with your permissions.
-- **Trust:** checks execute the candidate's scripts, tests and build files with your permissions. The environment is restricted, not sandboxed. Land only branches whose code you would run yourself.
+- **Checks** come from `wheelsdown.toml` as committed on the target branch, not from the candidate. Without one the land is refused unless `--bootstrap`, which trusts the candidate's own file once, for the first config commit. Checks run the candidate's scripts, tests and build files with your permissions; the environment is restricted, not sandboxed. Land only branches whose code you would run yourself.
 - **Agent skill:** `wheelsdown skill` prints the agent skill.
 
 ## Docs
@@ -30,8 +29,8 @@ Raw Markdown from the `main` branch.
 
 ## Translations
 
-- [README in Spanish](https://raw.githubusercontent.com/Heeervas/wheelsdown/main/README.es.md)
-- [README in Simplified Chinese](https://raw.githubusercontent.com/Heeervas/wheelsdown/main/README.zh-CN.md)
+- [README in Spanish](https://raw.githubusercontent.com/Heeervas/wheelsdown/main/README.es.md): Spanish translation; English wins if they differ.
+- [README in Simplified Chinese](https://raw.githubusercontent.com/Heeervas/wheelsdown/main/README.zh-CN.md): Simplified Chinese translation; English wins if they differ.
 
 ## Project
 

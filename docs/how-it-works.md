@@ -18,11 +18,11 @@ Details behind the [README](../README.md). The README keeps every guarantee and 
 
 A submission becomes a ticket, journaled step by step in the state directory. The branch is resolved to a full commit id once, at admission. Newer commits on the branch stay on the branch and do not change what lands.
 
-Landing runs in a detached worker, not in your terminal. Killing the CLI does not stop it. The next `land`, `wait`, `resume` or `cleanup` starts a worker that observes what Git contains and continues; `status` only reads.
+Landing runs in a detached worker, not in your terminal. Killing the CLI does not stop it. The next `land`, `wait`, `resume` or `cleanup` starts a worker that observes what Git contains and continues; `status` does not advance tickets, but may create the private state directory.
 
 Recovery trusts Git, not journal labels: if the target already contains the candidate, or the remote already has it, that step counts as done. A check-only ticket (`--check`) never enters write recovery.
 
-Git calls in the worker never prompt and have network timeouts. A helper that keeps their output open is abandoned after a short drain (2 s), so a stuck fetch cannot hold the queue.
+Git runs with terminal prompts disabled; only fetch, push and ls-remote have network timeouts. A helper that keeps their output open is abandoned after a short drain (2 s), so a stuck fetch cannot hold the queue.
 
 Running the same `land` again (same branch, commit, target, remote, mode, `--keep`, note and `--bootstrap`) attaches to the pending ticket instead of queueing a duplicate.
 
@@ -53,13 +53,14 @@ A passing check result is stored as a receipt. A later `land` of the same branch
 - A receipt is keyed by the inputs the checks actually saw, plus `receipts.inputs` and `checkout.links`.
 - An input that links to a directory outside itself is never keyed, so the checks run.
 - A reused result is accepted only if the restored scratch and the inputs still match.
+- Inputs are compared by state, not byte for byte. A file is hashed by content. A directory is hashed as a sorted listing of each entry's relative path, size, modification time and mode; file contents inside it are not read. A symlink inside it contributes its link text, and its target's path, size, mtime and mode if the target is a file outside the directory. A link to a directory outside the input, or one that does not resolve, disables reuse. A missing input is recorded as missing.
 - Reuse is never guaranteed. These all mean the checks run again: a flaky pass (one that needed a retry), a missing or pruned receipt, inputs that differ from what the checks saw, inputs that cannot be observed (for example a dangling symlink).
 
 Retention: the newest 50 receipts and the last 20 candidates, plus any a pending ticket needs.
 
 ## Target move and push
 
-The local target moves only to the checked candidate and only from the base it was integrated on (compare-and-swap). If the target moved, wheelsdown integrates again, at most 3 times. Where the target is checked out, the move is a `--ff-only` merge, which Git refuses if it would overwrite local files.
+The local target moves only to the checked candidate, and only if it is still at the tip recorded when the merge started (compare-and-swap). That tip can differ from the remote base the merge used. If the target moved, wheelsdown integrates again; the limit is 3 integration attempts in total, then the ticket is refused. The worktree that has the target checked out is updated by `git merge --ff-only`, which Git refuses if it would overwrite local files. Branch worktrees are untouched until cleanup.
 
 The merge commit message is `Merge <branch>` or `Merge <branch>: <note>`.
 
@@ -71,7 +72,7 @@ The remote must have exactly one push URL. Delivery is proven, and the remote br
 
 ## Push retry and a changed config
 
-If the push is rejected, wheelsdown fetches and re-integrates once. If the remote target moved and its `wheelsdown.toml` differs from the one this landing was checked under, it runs neither set of checks: the local landing stays and the result is exit `4`. Review the change; `wheelsdown resume <id>` then merges that remote tip and runs its checks.
+If the read-back after a push shows the remote target moved, wheelsdown merges that tip once and retries. It stops (exit `4`) only if the check policy, meaning the checks themselves, differs from the one this landing was checked under; an edit to `wheelsdown.toml` that leaves the checks the same does not stop it. Then it runs neither set of checks and the local landing stays. Review the changed policy; `wheelsdown resume <id>` then merges that remote tip and runs its checks.
 
 ## Cleanup eligibility
 
@@ -105,10 +106,10 @@ wheelsdown's own fetch, push and ls-remote do not receive the lock, so credentia
 
 If that copy needs `env.pass` names the ticket did not capture, the ticket waits for `wheelsdown resume <id>`. Resume captures them from the calling shell and refuses if they are not set there.
 
-`wheelsdown guard install` writes a pre-push hook where Git looks for hooks (`core.hooksPath` included). It guards the target configured at install time, which must match `[A-Za-z0-9._/-]+` (no leading `-`, no `..`). It recognises its own hook only by the exact content it generates and never overwrites or removes any other hook. wheelsdown's own pushes set `WHEELSDOWN_PUSH=1`.
+`wheelsdown guard install` writes a pre-push hook where Git looks for hooks (`core.hooksPath` included). It guards the target configured at install time (after changing `target`, run `guard uninstall`, then `guard install`, then `guard status`), which must match `[A-Za-z0-9._/-]+` (no leading `-`, no `..`). It recognises its own hook only by the exact content it generates and never overwrites or removes any other hook. wheelsdown's own pushes set `WHEELSDOWN_PUSH=1`.
 
 ## State and refs
 
 State lives in `<git-common-dir>/wheelsdown/`: tickets, logs, receipts. The directory is `0700` and files are `0600`. Candidates are kept at `refs/wheelsdown/candidates/<id>` and receipt commits under `refs/wheelsdown/`. Do not delete these by hand.
 
-Values of `env.pass` names are replaced by `***` in results, and URL credentials are never printed or stored. The full check log is written as the check printed it, so checks must not print secrets.
+`env.pass` values of 4 or more characters are replaced by `***` in results; shorter ones are not masked. URL credentials are never printed or stored, but a remote URL with embedded credentials is passed to `git` on its command line, where other local users may see it: use a credential helper. `--note` text is stored and printed as written. The full check log is written as the check printed it. Checks, notes and logs must not contain secrets.

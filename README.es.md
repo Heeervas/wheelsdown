@@ -57,7 +57,7 @@ wheelsdown pone los aterrizajes en serie en tu máquina, sin servidor, sin funci
                       only when provably safe
 ```
 
-Cada paso queda registrado en un ticket. Tras una caída, el siguiente `land`, `wait`, `resume` o `cleanup` observa lo que contiene Git y continúa (`status` solo lee). Detalles: [docs/how-it-works.md](docs/how-it-works.md) (en inglés).
+Cada paso queda registrado en un ticket. Tras una caída, el siguiente `land`, `wait`, `resume` o `cleanup` observa lo que contiene Git y continúa (`status` no hace avanzar los tickets, pero puede crear el directorio de estado privado). Detalles: [docs/how-it-works.md](docs/how-it-works.md) (en inglés).
 
 ## Instalación
 
@@ -106,7 +106,7 @@ git add wheelsdown.toml
 git commit -m "Add wheelsdown config"
 ```
 
-Las comprobaciones se leen de `wheelsdown.toml` tal como está confirmado en la rama destino, así que este commit tiene que estar en `main` antes de aterrizar. Aterriza el primer commit de configuración con `wheelsdown land <branch> --bootstrap`, que confía una vez en el archivo del propio candidato.
+Las comprobaciones se leen de `wheelsdown.toml` tal como está confirmado en la rama destino. Haz el commit directamente en `main`, o aterriza esa primera configuración desde una rama con `wheelsdown land <branch> --bootstrap` (confía una vez en el archivo del propio candidato).
 
 Después trabaja en un worktree y aterriza desde el principal. Con [Worktrunk](#complemento-recomendado-worktrunk-fijado-en-v0830) y su integración con la shell (`wt config shell install`):
 
@@ -127,9 +127,9 @@ cd -                             # back to the main worktree
 wheelsdown land feature
 ```
 
-Si todo va bien, la rama destino y el remoto tienen tu trabajo, y el worktree y las ramas se eliminan. Aterriza desde fuera del worktree: una shell que siga dentro (por ejemplo, `wheelsdown land` sin rama) cuenta como uso, así que el aterrizaje se completa pero el worktree y la rama se conservan. Ejecuta `wheelsdown cleanup <id>` cuando hayas salido, o pasa `--keep` para seguir trabajando en él.
+Si todo va bien, la rama destino tiene tu trabajo, el remoto también si hay uno configurado, y el worktree y las ramas se eliminan cuando la limpieza lo considera seguro. Aterriza desde fuera del worktree: una shell que siga dentro (por ejemplo, `wheelsdown land` sin rama) cuenta como uso, así que el aterrizaje se completa pero el worktree y la rama se conservan. Ejecuta `wheelsdown cleanup <id>` cuando hayas salido, o pasa `--keep` para seguir trabajando en él.
 
-Para ver las pruebas sin aterrizar nada:
+Para obtener pruebas sin aterrizar nada (ejecuta las comprobaciones, o reutiliza un resultado correcto equivalente):
 
 ```sh
 wheelsdown land feature --check
@@ -153,7 +153,7 @@ Comportamiento con agentes:
 - **Un timeout de la shell no detiene el aterrizaje.** El comando imprime antes por stderr el id del ticket y `wheelsdown wait <id>`; si el entorno mata la llamada, ejecútalo para volver a engancharte. `--wait-timeout SECS` y `--no-wait` se desenganchan a propósito (salida `3`).
 - **`--keep`** mientras el agente siga usando el worktree; ejecuta `wheelsdown cleanup <id>` más tarde.
 - **`--check`** da pruebas para revisión sobre el candidato exacto sin tocar la rama destino.
-- **Guarda opcional.** `wheelsdown guard install` añade un hook pre-push que rechaza los push directos a la rama destino salvo que `WHEELSDOWN_PUSH=1`. Protege la rama destino definida en el momento de la instalación (reinstala tras cambiar `target`; solo nombres con letras, dígitos, `.`, `_`, `/`, `-`), respeta `core.hooksPath` y nunca sobrescribe ni elimina un hook que no escribió él.
+- **Guarda opcional.** `wheelsdown guard install` añade un hook pre-push que rechaza los push directos a la rama destino salvo que `WHEELSDOWN_PUSH=1`. Protege la rama destino definida en el momento de la instalación (tras cambiar `target`: `guard uninstall`, `guard install` y después `guard status`; solo nombres con letras, dígitos, `.`, `_`, `/`, `-`), respeta `core.hooksPath` y nunca sobrescribe ni elimina un hook que no escribió él.
 
 ## Referencia de comandos
 
@@ -172,7 +172,7 @@ Opciones de `land`:
 
 | Opción | Significado |
 |---|---|
-| `--check` | Ejecuta las comprobaciones sobre el candidato e informa; no mueve la rama destino. |
+| `--check` | Ejecuta las comprobaciones sobre el candidato, o reutiliza un resultado correcto equivalente, e informa; no mueve la rama destino. |
 | `--keep` | Aterriza, pero conserva el worktree, la rama local y la rama remota. |
 | `--note <text>` | Se guarda en el ticket y se usa en el mensaje del commit de merge (`Merge <branch>: <note>`). |
 | `--expect-tip <sha>` | Rechaza la admisión salvo que la rama apunte ahora mismo a este commit. |
@@ -185,7 +185,7 @@ Opciones de `land`:
 
 Ejecutar de nuevo el mismo `land` (misma rama, commit, rama destino, remoto, modo, `--keep`, nota y `--bootstrap`) se engancha al ticket pendiente en lugar de encolar un duplicado.
 
-`target`, `remote` y los nombres de `env.pass` se leen en el momento del envío desde `wheelsdown.toml` en el `HEAD` del worktree principal; el worker rechaza el ticket si la copia de la rama destino nombra otra rama destino u otro remoto. Un ticket que necesita nombres de `env.pass` sin capturar espera a `wheelsdown resume <id>`, que los captura de tu shell. El remoto debe tener exactamente una URL de push ([detalles](docs/how-it-works.md#config-resolution)).
+`target`, `remote` y los nombres de `env.pass` se leen en el momento del envío desde `wheelsdown.toml` en el `HEAD` del worktree principal; el worker rechaza el ticket si la copia de la rama destino nombra otra rama destino u otro remoto. Un ticket que necesita nombres de `env.pass` sin capturar espera a `wheelsdown resume <id>`, que los captura de tu shell. El remoto debe tener exactamente una URL de push ([detalles](docs/how-it-works.md#target-move-and-push)).
 
 ## `wheelsdown.toml`
 
@@ -197,8 +197,8 @@ Confirmado en la raíz del repositorio de la rama destino. Solo `[[checks]]` es 
 | `remote` | ninguno | Remoto del que hacer fetch y al que hacer push. Sin él, los aterrizajes son solo locales. |
 | `[[checks]]` `name`, `command` | obligatorios | Un comando de shell con nombre, ejecutado con `sh -c` en el worktree temporal. Al menos una comprobación. |
 | `[[checks]]` `timeout` | `1800` | Segundos antes de matar el grupo de procesos de la comprobación (TERM y, tras 10 s, KILL). |
-| `[[checks]]` `retries` | `0` | `0` o `1`. Un éxito que necesitó el reintento es intermitente y nunca se reutiliza. |
-| `[receipts] inputs` | `[]` | Archivos o directorios adicionales cuyo contenido decide si se puede reutilizar un resultado guardado. Se admite `~`. |
+| `[[checks]]` `retries` | `0` | `0` o `1`. Un pase que necesitó el reintento (inestable) nunca se reutiliza. |
+| `[receipts] inputs` | `[]` | Archivos o directorios adicionales cuyo estado decide si se puede reutilizar un resultado guardado (el contenido del archivo; en un directorio, la ruta, el tamaño, la mtime y el modo de cada entrada). Se admite `~`. |
 | `[checkout] links` | `[]` | Rutas relativas (sin `..`) que se enlazan simbólicamente desde tu worktree principal al worktree temporal (por ejemplo, `node_modules`); cuentan como entradas de los recibos. Se rechaza un candidato que tenga su propio archivo o enlace simbólico en un enlace o en la ruta hacia él. |
 | `[git] network_timeout` | `300` | Segundos tras los cuales un fetch, push o ls-remote se da por fallido. |
 | `[env] pass` | `[]` | Nombres de variables de entorno adicionales que se pasan a las comprobaciones. |
@@ -255,7 +255,7 @@ inputs = ["rust-toolchain.toml"]
 | `0` | Aterrizado (o, con `--check`, las comprobaciones pasaron). |
 | `1` | Rechazado: conflicto, fallo de comprobaciones, o la rama destino local y la remota han divergido. |
 | `2` | Error de uso, de configuración o local. La salida incluye un `fix`. |
-| `3` | Pendiente: el observador se desenganchó, o el ticket espera a reanudarse. Sigue ejecutándose; usa el comando del resultado (`wheelsdown wait <id>` o `resume <id>`). |
+| `3` | Pendiente: o bien el observador se desenganchó y el ticket sigue ejecutándose, o bien el ticket está aparcado hasta `resume` y no se ejecuta nada. Ejecuta el comando `again` del resultado: `wheelsdown wait <id>` o `wheelsdown resume <id>`. |
 | `4` | Aterrizado en local, entrega no demostrada (push pendiente o sin confirmar). Usa `wheelsdown resume <id>`. |
 
 Un resultado de fallo indica la comprobación que falló, su código de salida, las últimas 40 líneas de salida, la ruta del log y una reproducción sobre el candidato conservado (`refs/wheelsdown/candidates/<id>`; se conservan los últimos 20). La reproducción no recrea `checkout.links` ni `env.pass`; añádelos a mano.
@@ -265,21 +265,21 @@ Un resultado de fallo indica la comprobación que falló, su código de salida, 
 Se explican en [docs/how-it-works.md](docs/how-it-works.md).
 
 - **Entrada fijada.** La rama se fija a un id de commit completo en la admisión; los commits posteriores no cambian lo que aterriza.
-- **Comprobaciones que no puedes debilitar.** Las comprobaciones salen de `wheelsdown.toml` en el commit base de la rama destino, no del candidato. Sin uno, se rechaza el aterrizaje salvo con `--bootstrap`. Una rama solo cambia las comprobaciones aterrizando un commit, o una vez mediante `--bootstrap`. Fijar la configuración impide que una rama se salte o sustituya las comprobaciones, pero no que ejecute su propio código dentro de ellas.
-- **Sin verde obsoleto.** El worktree temporal debe ser exactamente el candidato antes y después de las comprobaciones; si se desvía, se hace una nueva comprobación y después se rechaza. No se inspeccionan los archivos sin seguimiento e ignorados que escriben las comprobaciones ([detalles](docs/how-it-works.md#checks-and-their-environment)).
-- **Rama destino con compare-and-swap.** La rama destino solo se mueve al candidato comprobado, desde la base sobre la que se integró; si no, wheelsdown vuelve a integrar, como máximo 3 veces ([detalles](docs/how-it-works.md#target-move-and-push)).
-- **Nunca tu worktree.** La fusión y las comprobaciones ocurren en un worktree privado, `.worktrees/wheelsdown`.
+- **Los comandos de comprobación están fijados.** Los comandos salen de `wheelsdown.toml` en el commit base de la rama destino, no del candidato. Sin uno, se rechaza el aterrizaje salvo con `--bootstrap`. Una rama solo los cambia aterrizando un commit, o una vez mediante `--bootstrap`. Aun así, una rama controla lo que ejecutan: puede redefinir `npm test` o editar pruebas y scripts de build, y así debilitar lo que verifica una comprobación. Fijarlos impide que se los salte o los sustituya, pero no que ejecute su propio código dentro de ellos.
+- **Sin verde obsoleto.** El worktree temporal debe ser exactamente el candidato antes y después de las comprobaciones, y el estado de las entradas no debe cambiar (véanse los recibos en el documento); si la desviación persiste tras una nueva comprobación, se rechaza. No se inspeccionan los archivos sin seguimiento e ignorados que escriben las comprobaciones ([detalles](docs/how-it-works.md#checks-and-their-environment)).
+- **Rama destino con compare-and-swap.** La rama destino solo se mueve al candidato comprobado, y solo si la rama destino local sigue donde estaba cuando empezó el merge (lo que puede diferir de la base remota usada). Si no, wheelsdown integra de nuevo, 3 intentos en total ([detalles](docs/how-it-works.md#target-move-and-push)).
+- **Los worktrees de las ramas no se tocan.** La fusión y las comprobaciones ocurren en un worktree privado, `.worktrees/wheelsdown`. El worktree que tiene la rama destino en checkout se actualiza con `git merge --ff-only`; los worktrees de las ramas no se tocan hasta la limpieza.
 - **Nunca forzado.** Los push nombran el commit y no se fuerzan. La única operación forzada es el borrado, protegido por lease, de la rama remota aterrizada.
 - **Prueba de entrega.** Tras un push, wheelsdown consulta la URL de push del remoto. Sin prueba, el resultado es la salida `4` y no se limpia nada.
-- **Mismas comprobaciones en el reintento del push.** Si el `wheelsdown.toml` del remoto ha cambiado desde que se comprobó el aterrizaje, no se ejecuta ninguna comprobación: el aterrizaje local se mantiene, salida `4`, y `wheelsdown resume <id>` ejecuta las comprobaciones nuevas ([detalles](docs/how-it-works.md#push-retry-and-a-changed-config)).
+- **Mismas comprobaciones en el reintento del push.** Si la rama destino remota se movió, wheelsdown la fusiona una vez y reintenta. Si la política de comprobaciones (las comprobaciones en sí) cambió allí, no se ejecuta nada y el resultado es la salida `4`; revisa la política modificada antes de `wheelsdown resume <id>`, que ejecuta las comprobaciones nuevas. Las ediciones que dejan las comprobaciones iguales no lo detienen ([detalles](docs/how-it-works.md#push-retry-and-a-changed-config)).
 - **Limpieza protegida.** El worktree, la rama local y la rama remota se eliminan solo si las tres son demostrablemente seguras; si no, se conservan las tres. La eliminación es una secuencia de pasos de Git, no atómica. El resultado lista `removed`, `kept` o `absent` por recurso, con el motivo ([elegibilidad](docs/how-it-works.md#cleanup-eligibility)).
 - **Recuperación desde Git, no desde etiquetas.** Si la rama destino o el remoto ya tienen el candidato, ese paso está hecho. Un ticket solo de comprobación nunca entra en la recuperación con escritura.
-- **Worker desacoplado.** Matar la CLI no detiene un aterrizaje. Las llamadas a Git nunca piden entrada interactiva y tienen timeouts de red.
-- **Estado privado.** Directorio de estado `0700`, archivos `0600`. Los valores de `env.pass` se muestran como `***`; las credenciales de las URL nunca se imprimen ni se guardan. Los logs de las comprobaciones se escriben tal como se imprimen, así que las comprobaciones no deben imprimir secretos.
+- **Worker desacoplado.** Matar la CLI no detiene un aterrizaje. Git se ejecuta con los avisos de terminal desactivados; fetch, push y ls-remote tienen el timeout de red.
+- **Estado privado.** Directorio de estado `0700`, archivos `0600`. Los valores de `env.pass` de 4 o más caracteres se muestran como `***` (los más cortos no se enmascaran). Las credenciales de las URL nunca se imprimen ni se guardan, pero una URL con credenciales incrustadas se pasa a `git` en su línea de comandos, visible para otros usuarios locales: usa un credential helper. El texto de `--note` y los logs de las comprobaciones se guardan tal como se escribieron, así que no metas secretos en ellos.
 
 ## Limitaciones conocidas
 
-- **Solo Linux en v0.1.** Depende de `flock` y `/proc`; no se soportan otras plataformas.
+- **Solo Linux en v0.1.** Depende de `flock` y `/proc`; otras plataformas no tienen soporte.
 - **Los demonios que lanzan las comprobaciones retienen la cola.** Una comprobación que inicia un proceso que escapa de su grupo de procesos (por ejemplo, con `setsid`) bloquea la cola hasta que termine; `wheelsdown status` muestra su PID (`--json` muestra además el `worker_pid` de cada ticket). No hay recuperación por antigüedad. Los propios fetch, push y ls-remote de wheelsdown no transmiten el bloqueo, así que las cachés de credenciales y los ssh control masters no causan problemas.
 - **El bloqueo serializa wheelsdown, no Git.** Un `git merge`, `git push` o `git reset` manual sobre la rama destino no se bloquea. El compare-and-swap detecta muchas colisiones; usa `wheelsdown guard install` y disciplina.
 - **Las comprobaciones ejecutan tus comandos, y el código del candidato, con tus permisos.** Las comprobaciones ejecutan los scripts, las pruebas y los archivos de build del candidato. El entorno está restringido, no aislado en un sandbox. Aterriza solo ramas cuyo código ejecutarías tú mismo; revisa los cambios en `wheelsdown.toml` como si fueran código. wheelsdown también ejecuta tu `git`, incluidos los hooks y los credential helpers.
@@ -289,6 +289,7 @@ Se explican en [docs/how-it-works.md](docs/how-it-works.md).
   - Si una caída ocurre entre las eliminaciones de la limpieza y la misma rama se recrea en la misma ruta con el mismo HEAD antes del reintento, la limpieza la trata como el worktree registrado en el journal.
   - Si un ticket espera a reanudarse porque `env.pass` ganó un nombre y ese cambio se revierte, `resume` sigue pidiéndolo. Pon cualquier valor.
   - Los logs sin procesar de las comprobaciones conservan todo lo que estas imprimen (privados, `0600`).
+  - Sin remoto, una `cleanup` diferida comprueba la rama contra el aterrizaje registrado, no contra la rama destino actual. Si has revertido la rama destino, no la ejecutes; el commit aterrizado permanece en `refs/wheelsdown/candidates/<id>` (los últimos 20).
 - **No está en v0.1:** agrupación de aterrizajes con bisección, una ref «verde» posterior al envío o tren, selección por impacto en las pruebas, y una ubicación temporal distinta de `.worktrees/wheelsdown`.
 
 ## Comparación
@@ -300,7 +301,7 @@ A fecha de noviembre de 2026. Basada en la documentación pública de cada proye
 | [mergetrain](https://github.com/yongjip/mergetrain) (Python, MIT) | Cola de merge local para agentes LLM en paralelo en worktrees. | El pariente más cercano, por delante de v0.1: modos por lotes y ordenado, cola en SQLite, `reconcile`, reutilización de validación opcional, aprobación humana del push, puertas por ruta, hub multirrepositorio. | Un único binario estático; comprobaciones fijadas a la configuración confirmada en la rama destino; tickets fijados por id de commit; la reutilización restaura el commit exacto comprobado; limpieza protegida. |
 | [claude-code-merge-queue](https://github.com/funador/claude-code-merge-queue) (TypeScript, MIT) | Cola de merge local para agentes de Claude Code. | Puesta en marcha: init con `npx`, hook de worktree con carriles numerados, guarda pre-push. | Neutral respecto al entorno; comprueba un merge temporal, no un rebase; prueba de push y recibos. |
 | Colas de merge de GitHub y GitLab, Mergify, bors | Colas de merge de forja o de servicio. | Agrupación, candidatos especulativos, permisos de equipo, revisiones obligatorias. | Sin forja, cuenta ni servicio de CI; las comprobaciones se ejecutan en local. |
-| `land` de Ataraxy | Servicio de aterrizaje alojado. | Veredictos por rama, identificación del culpable, reproducción con un solo comando; ejecutores en microVM remotas. | Totalmente local y sin cuentas; no se sube nada. |
+| `land` de Ataraxy | Servicio de aterrizaje alojado. | Veredictos por rama, identificación del culpable, reproducción con un solo comando; ejecutores en microVM remotas. | Local y sin cuentas; sin servicio de alojamiento aparte (los push van a tu propio remoto). |
 | `wt merge` de [Worktrunk](https://github.com/max-sixty/worktrunk) | Gestor de worktrees con merge local. | Creación, cambio y listado de worktrees, hooks, una UX muy pulida. | Añade cola, push y prueba; es complementario (`wt land`). |
 | Refinery de Gas Town | Cola de merge dentro de un espacio de trabajo multiagente. | Su README describe merge por lotes y bisección; su diseño influyó en el nuestro (fijado por SHA, prueba antes de limpiar). No pudimos confirmar que la bisección esté conectada a las rutas de producción. | Independiente, no forma parte de un orquestador. |
 

@@ -55,7 +55,7 @@ wheelsdown serializes landings on your machine, with no server, forge feature or
                       only when provably safe
 ```
 
-Every step is journaled in a ticket. After a crash, the next `land`, `wait`, `resume` or `cleanup` observes what Git contains and continues (`status` only reads). Details: [docs/how-it-works.md](docs/how-it-works.md).
+Every step is journaled in a ticket. After a crash, the next `land`, `wait`, `resume` or `cleanup` observes what Git contains and continues (`status` does not advance tickets, but may create the private state directory). Details: [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Install
 
@@ -104,7 +104,7 @@ git add wheelsdown.toml
 git commit -m "Add wheelsdown config"
 ```
 
-Checks are read from `wheelsdown.toml` as committed on the target branch, so this commit must be on `main` before you land. Land the very first config commit with `wheelsdown land <branch> --bootstrap`, which trusts the candidate's own file once.
+Checks are read from `wheelsdown.toml` as committed on the target branch. Commit it directly on `main`, or land that first config from a branch with `wheelsdown land <branch> --bootstrap` (trusts the candidate's own file once).
 
 Then work in a worktree and land from the main one. With [Worktrunk](#recommended-companion-worktrunk-pinned-to-v0830) and its shell integration (`wt config shell install`):
 
@@ -125,9 +125,9 @@ cd -                             # back to the main worktree
 wheelsdown land feature
 ```
 
-On success the target and remote have your work, and the worktree and branches are removed. Land from outside the worktree: a shell still inside it (for example `wheelsdown land` with no branch) counts as use, so the landing completes but the worktree and branch are kept. Run `wheelsdown cleanup <id>` once you have left, or pass `--keep` to keep working in it.
+On success the target has your work, the remote has it too when one is configured, and the worktree and branches are removed when cleanup finds that safe. Land from outside the worktree: a shell still inside it (for example `wheelsdown land` with no branch) counts as use, so the landing completes but the worktree and branch are kept. Run `wheelsdown cleanup <id>` once you have left, or pass `--keep` to keep working in it.
 
-To see the evidence without landing anything:
+To get evidence without landing anything (runs the checks, or reuses a matching passing result):
 
 ```sh
 wheelsdown land feature --check
@@ -151,7 +151,7 @@ Agent behaviour:
 - **A shell timeout does not stop the land.** The command prints the ticket id and `wheelsdown wait <id>` to stderr first; if the harness kills the call, run it to reattach. `--wait-timeout SECS` and `--no-wait` detach on purpose (exit `3`).
 - **`--keep`** while the agent still uses the worktree; run `wheelsdown cleanup <id>` later.
 - **`--check`** gives review evidence on the exact candidate without touching the target.
-- **Optional guard.** `wheelsdown guard install` adds a pre-push hook refusing direct pushes to the target unless `WHEELSDOWN_PUSH=1`. It guards the target set at install time (reinstall after changing `target`; plain names of letters, digits, `.`, `_`, `/`, `-` only), honours `core.hooksPath`, and never overwrites or removes a hook it did not write.
+- **Optional guard.** `wheelsdown guard install` adds a pre-push hook refusing direct pushes to the target unless `WHEELSDOWN_PUSH=1`. It guards the target set at install time (after changing `target`: `guard uninstall`, `guard install`, then `guard status`; plain names of letters, digits, `.`, `_`, `/`, `-` only), honours `core.hooksPath`, and never overwrites or removes a hook it did not write.
 
 ## Command reference
 
@@ -170,7 +170,7 @@ Agent behaviour:
 
 | Option | Meaning |
 |---|---|
-| `--check` | Run the checks on the candidate and report; do not move the target. |
+| `--check` | Run the checks on the candidate, or reuse a matching passing result, and report; do not move the target. |
 | `--keep` | Land, but keep the worktree, local branch and remote branch. |
 | `--note <text>` | Stored on the ticket and used in the merge commit message (`Merge <branch>: <note>`). |
 | `--expect-tip <sha>` | Refuse admission unless the branch currently points at this commit. |
@@ -183,7 +183,7 @@ Agent behaviour:
 
 Running the same `land` again (same branch, commit, target, remote, mode, `--keep`, note and `--bootstrap`) attaches to the pending ticket instead of queueing a duplicate.
 
-`target`, `remote` and `env.pass` names are read at submission from `wheelsdown.toml` at the main worktree's `HEAD`; the worker refuses the ticket if the target's copy names a different target or remote. A ticket needing uncaptured `env.pass` names waits for `wheelsdown resume <id>`, which captures them from your shell. The remote must have exactly one push URL ([details](docs/how-it-works.md#config-resolution)).
+`target`, `remote` and `env.pass` names are read at submission from `wheelsdown.toml` at the main worktree's `HEAD`; the worker refuses the ticket if the target's copy names a different target or remote. A ticket needing uncaptured `env.pass` names waits for `wheelsdown resume <id>`, which captures them from your shell. The remote must have exactly one push URL ([details](docs/how-it-works.md#target-move-and-push)).
 
 ## `wheelsdown.toml`
 
@@ -196,7 +196,7 @@ Committed at the repository root of the target branch. Only `[[checks]]` is requ
 | `[[checks]]` `name`, `command` | required | A named shell command, run with `sh -c` in the scratch worktree. At least one check. |
 | `[[checks]]` `timeout` | `1800` | Seconds before the check's process group is killed (TERM, then KILL after 10 s). |
 | `[[checks]]` `retries` | `0` | `0` or `1`. A pass that needed the retry is flaky and never reused. |
-| `[receipts] inputs` | `[]` | Extra files or directories whose content decides whether a stored result may be reused. `~` is allowed. |
+| `[receipts] inputs` | `[]` | Extra files or directories whose state decides whether a stored result may be reused (file content; for a directory, each entry's path, size, mtime and mode). `~` is allowed. |
 | `[checkout] links` | `[]` | Relative paths (no `..`) symlinked from your main worktree into the scratch worktree (for example `node_modules`); they count as receipt inputs. A candidate with its own file or symlink at or on the way to a link is refused. |
 | `[git] network_timeout` | `300` | Seconds before a fetch, push or ls-remote is treated as failed. |
 | `[env] pass` | `[]` | Names of extra environment variables passed to checks. |
@@ -253,7 +253,7 @@ inputs = ["rust-toolchain.toml"]
 | `0` | Landed (or, with `--check`, the checks passed). |
 | `1` | Refused: conflict, checks failed, or the local and remote target diverged. |
 | `2` | Usage, configuration or local error. The output includes a `fix`. |
-| `3` | Pending: the observer detached, or the ticket waits for resume. It keeps running; use the command in the result (`wheelsdown wait <id>` or `resume <id>`). |
+| `3` | Pending: either the observer detached and the ticket keeps running, or the ticket is parked until `resume` and nothing runs. Run the `again` command from the result: `wheelsdown wait <id>` or `wheelsdown resume <id>`. |
 | `4` | Landed locally, delivery not proven (push pending or unconfirmed). Use `wheelsdown resume <id>`. |
 
 A failure result gives the failing check, its exit code, the last 40 lines of output, the log path and a repro on the kept candidate (`refs/wheelsdown/candidates/<id>`; the last 20 are kept). The repro does not recreate `checkout.links` or `env.pass`; add them by hand.
@@ -263,17 +263,17 @@ A failure result gives the failing check, its exit code, the last 40 lines of ou
 Explained in [docs/how-it-works.md](docs/how-it-works.md).
 
 - **Pinned input.** The branch is pinned to a full commit id at admission; later commits do not change what lands.
-- **Checks you cannot weaken.** Checks come from `wheelsdown.toml` on the target's base commit, not the candidate. Without one the land is refused unless `--bootstrap`. A branch changes checks only by landing a commit, or once via `--bootstrap`. Pinning the config stops a branch from skipping or replacing the checks, not from running its own code inside them.
-- **No stale green.** The scratch worktree must be exactly the candidate before and after the checks; drift means one recheck, then refusal. Untracked and ignored files the checks write are not inspected ([details](docs/how-it-works.md#checks-and-their-environment)).
-- **Compare-and-swap target.** The target moves only to the checked candidate, from the base it was integrated on; otherwise wheelsdown re-integrates, at most 3 times ([details](docs/how-it-works.md#target-move-and-push)).
-- **Never your worktree.** Merging and checking happen in a private worktree, `.worktrees/wheelsdown`.
+- **Check commands are pinned.** Commands come from `wheelsdown.toml` on the target's base commit, not the candidate. Without one the land is refused unless `--bootstrap`. A branch changes them only by landing a commit, or once via `--bootstrap`. A branch still controls what they run: it can redefine `npm test` or edit tests and build scripts, and so weaken what a check verifies. Pinning stops it skipping or replacing the commands, not from running its own code in them.
+- **No stale green.** The scratch worktree must be exactly the candidate before and after the checks, and the inputs' state unchanged (see receipts in the doc); drift means one recheck, then refusal. Untracked and ignored files the checks write are not inspected ([details](docs/how-it-works.md#checks-and-their-environment)).
+- **Compare-and-swap target.** The target moves only to the checked candidate, and only if the local target is still where it was when the merge started (which can differ from the remote base used). Otherwise wheelsdown integrates again, 3 attempts in total ([details](docs/how-it-works.md#target-move-and-push)).
+- **Branch worktrees are untouched.** Merging and checking happen in a private worktree, `.worktrees/wheelsdown`. The worktree with the target checked out is updated by `git merge --ff-only`; branch worktrees are untouched until cleanup.
 - **Never forced.** Pushes name the commit and are not forced. The one forced operation is the lease-protected deletion of the landed remote branch.
 - **Proof of delivery.** After a push, wheelsdown asks the remote's push URL. Without proof the result is exit `4` and nothing is cleaned up.
-- **Same checks on the push retry.** If the remote's `wheelsdown.toml` changed since the landing was checked, no checks run: the local landing stays, exit `4`, and `wheelsdown resume <id>` runs the new checks ([details](docs/how-it-works.md#push-retry-and-a-changed-config)).
+- **Same checks on the push retry.** If the remote target moved, wheelsdown merges it once and retries. If the check policy (the checks themselves) changed there, nothing runs and the result is exit `4`; review the changed policy before `wheelsdown resume <id>`, which runs the new checks. Edits that leave the checks the same do not stop it ([details](docs/how-it-works.md#push-retry-and-a-changed-config)).
 - **Guarded cleanup.** Worktree, local branch and remote branch are all removed only if all are provably safe, otherwise all are kept. Removal is a sequence of Git steps, not atomic. The result lists `removed`, `kept` or `absent` per resource, with the reason ([eligibility](docs/how-it-works.md#cleanup-eligibility)).
 - **Recovery from Git, not labels.** If the target or remote already has the candidate, that step is done. A check-only ticket never enters write recovery.
-- **Detached worker.** Killing the CLI does not stop a land. Git calls never prompt and have network timeouts.
-- **Private state.** State directory `0700`, files `0600`. `env.pass` values show as `***`; URL credentials are never printed or stored. Check logs are written as printed, so checks must not print secrets.
+- **Detached worker.** Killing the CLI does not stop a land. Git runs with terminal prompts disabled; fetch, push and ls-remote have the network timeout.
+- **Private state.** State directory `0700`, files `0600`. `env.pass` values of 4+ characters show as `***` (shorter are not masked). URL credentials are never printed or stored, but a URL with embedded credentials is passed to `git` on its command line, visible to other local users: use a credential helper. `--note` text and check logs are stored as written, so keep secrets out.
 
 ## Known limits
 
@@ -287,6 +287,7 @@ Explained in [docs/how-it-works.md](docs/how-it-works.md).
   - If a crash falls between cleanup's removals and the same branch is recreated at the same path with the same HEAD before the retry, cleanup treats it as the journaled worktree.
   - If a ticket waits for resume because `env.pass` gained a name and that change is reverted, `resume` still asks for it. Set any value.
   - Raw check logs keep whatever checks print (private, `0600`).
+  - Without a remote, a delayed `cleanup` checks the branch against the recorded landing, not the current target. If you rolled the target back, do not run it; the landed commit stays at `refs/wheelsdown/candidates/<id>` (last 20).
 - **Not in v0.1:** batching with bisection, a post-submit "green" ref or train, test-impact selection, and a scratch location other than `.worktrees/wheelsdown`.
 
 ## Comparison
@@ -298,7 +299,7 @@ As of November 2026. Based on each project's public documentation read at that t
 | [mergetrain](https://github.com/yongjip/mergetrain) (Python, MIT) | Local merge queue for parallel LLM agents in worktrees. | Closest relative, ahead of v0.1: batch and ordered modes, SQLite queue, `reconcile`, opt-in validation reuse, human push approval, path-scoped gates, multi-repo hub. | Single static binary; checks pinned to the target's committed config; commit-id-pinned tickets; reuse restores the exact checked commit; guarded cleanup. |
 | [claude-code-merge-queue](https://github.com/funador/claude-code-merge-queue) (TypeScript, MIT) | Local merge queue for Claude Code agents. | Onboarding: `npx` init, worktree hook with numbered lanes, pre-push guard. | Harness-neutral; checks a scratch merge, not a rebase; push proof and receipts. |
 | GitHub and GitLab merge queues, Mergify, bors | Forge or service merge queues. | Batching, speculative candidates, team permissions, required reviews. | No forge, account or CI service; checks run locally. |
-| Ataraxy `land` | Hosted landing service. | Per-branch verdicts, culprit identification, one-command repro; remote microVM runners. | Fully local and account-free; nothing uploaded. |
+| Ataraxy `land` | Hosted landing service. | Per-branch verdicts, culprit identification, one-command repro; remote microVM runners. | Local and account-free; no separate hosting service (pushes go to your own remote). |
 | [Worktrunk](https://github.com/max-sixty/worktrunk) `wt merge` | Worktree manager with local merge. | Worktree creation, switching, listing, hooks, polished UX. | Adds queue, push and proof; complementary (`wt land`). |
 | Gas Town Refinery | Merge queue inside a multi-agent workspace. | README describes batch merging and bisection; its design influenced ours (SHA pinning, proof before cleanup). We could not confirm the bisection is wired into production paths. | Standalone, not part of an orchestrator. |
 
