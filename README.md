@@ -71,7 +71,7 @@ To read it first, download and inspect `install.sh`, then run `sh install.sh`.
 
 - `WHEELSDOWN_VERSION=0.1.1` selects a release; `WHEELSDOWN_INSTALL_DIR` changes the target directory.
 - `--wt-land` also creates the `wt-land` link used by Worktrunk (below).
-- It refuses a checksum mismatch or unsupported platform. Each [release](https://github.com/Heeervas/wheelsdown/releases) has `wheelsdown-<target>.tar.gz` and a `.sha256`.
+- It refuses a checksum mismatch or unsupported platform. Each [release](https://github.com/Heeervas/wheelsdown/releases) has `wheelsdown-<target>.tar.gz` and a `.sha256`. From v0.1.1 each archive also has a GitHub build provenance attestation; check a downloaded one with `gh attestation verify wheelsdown-<target>.tar.gz -R Heeervas/wheelsdown` (the installer checks only the checksum).
 
 ### From source
 

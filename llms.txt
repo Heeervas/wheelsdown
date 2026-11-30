@@ -35,5 +35,5 @@ Raw Markdown from the `main` branch.
 ## Project
 
 - [Repository](https://github.com/Heeervas/wheelsdown): source code.
-- [Releases](https://github.com/Heeervas/wheelsdown/releases): pinned binaries with `.sha256` checksums.
+- [Releases](https://github.com/Heeervas/wheelsdown/releases): pinned binaries with `.sha256` checksums and build provenance attestations (from v0.1.1).
 - [Installer](https://raw.githubusercontent.com/Heeervas/wheelsdown/main/install.sh): the `install.sh` script; the README's release one-liner pins its v0.1.1 copy.

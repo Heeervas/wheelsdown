@@ -73,7 +73,7 @@ curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/Heeervas
 
 - `WHEELSDOWN_VERSION=0.1.1` 用于选择发布版本；`WHEELSDOWN_INSTALL_DIR` 用于更改安装目录。
 - `--wt-land` 还会创建供 Worktrunk 使用的 `wt-land` 链接（见下文）。
-- 校验和不匹配或平台不受支持时，脚本会拒绝安装。每个[发布版本](https://github.com/Heeervas/wheelsdown/releases)都提供 `wheelsdown-<target>.tar.gz` 和对应的 `.sha256` 文件。
+- 校验和不匹配或平台不受支持时，脚本会拒绝安装。每个[发布版本](https://github.com/Heeervas/wheelsdown/releases)都提供 `wheelsdown-<target>.tar.gz` 和对应的 `.sha256` 文件。自 v0.1.1 起，每个压缩包还附带 GitHub 构建来源证明（attestation）；可用 `gh attestation verify wheelsdown-<target>.tar.gz -R Heeervas/wheelsdown` 校验已下载的压缩包（安装脚本只校验校验和）。
 
 ### 从源码安装
 
