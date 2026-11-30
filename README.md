@@ -105,15 +105,26 @@ git add wheelsdown.toml
 git commit -m "Add wheelsdown config"
 ```
 
-Checks are read from `wheelsdown.toml` as committed on the target branch, so this commit must be on `main` before you land. Then, from any worktree:
+Checks are read from `wheelsdown.toml` as committed on the target branch, so this commit must be on `main` before you land. Then work in a worktree and land it from the main one. With [Worktrunk](#recommended-companion-worktrunk-pinned-to-v0830) and its shell integration (`wt config shell install`):
+
+```sh
+wt switch --create feature       # new branch and worktree, and cd into it
+# ... work, commit ...
+wt switch ^                      # back to the main worktree
+wt land feature                  # same as `wheelsdown land feature`
+```
+
+With plain Git:
 
 ```sh
 git worktree add ../feature -b feature
+cd ../feature
 # ... work, commit ...
-wheelsdown land feature          # or just `wheelsdown land` on the branch itself
+cd -                             # back to the main worktree
+wheelsdown land feature
 ```
 
-On success the target contains your work, the remote has it, and the worktree and branches are removed. To see the evidence without landing anything:
+On success the target contains your work, the remote has it, and the worktree and branches are removed. Land from outside the worktree: a shell still inside it (for example `wheelsdown land` with no branch, run from the worktree) counts as use, so the landing completes but the worktree and branch are kept; run `wheelsdown cleanup <id>` once you have left. To keep working in it on purpose, pass `--keep`. To see the evidence without landing anything:
 
 ```sh
 wheelsdown land feature --check
