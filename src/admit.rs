@@ -347,6 +347,7 @@ fn observe(repo: &Repo, store: &Store, id: &str, args: &ObserveArgs) -> Result<i
     let started = Instant::now();
     let limit = args.wait_timeout.map(Duration::from_secs);
     let mut last_phase = None;
+    let mut last_attempt = 0;
     let mut last_kick = Instant::now();
     loop {
         let ticket = store.find(id)?;
@@ -354,6 +355,19 @@ fn observe(repo: &Repo, store: &Store, id: &str, args: &ObserveArgs) -> Result<i
         let detached = args.no_wait || limit.is_some_and(|limit| started.elapsed() >= limit);
         if settled || detached {
             return Ok(report::print_ticket(&ticket, args.json));
+        }
+        if ticket.attempts > last_attempt {
+            // A later attempt starts only after the checks passed and the target moved.
+            if ticket.attempts > 1 {
+                eprintln!(
+                    "wheelsdown: {id}: checks passed, but `{}` moved outside the queue; \
+                     integrating and checking again (attempt {} of {})",
+                    ticket.target,
+                    ticket.attempts,
+                    crate::pipeline::MAX_INTEGRATIONS
+                );
+            }
+            last_attempt = ticket.attempts;
         }
         if last_phase != Some(ticket.phase) {
             eprintln!("wheelsdown: {id}: {}", ticket.phase.name());

@@ -102,6 +102,7 @@ pub fn ticket_json(ticket: &Ticket) -> Value {
         "comparison_base": ticket.comparison_base,
         "integration_base": ticket.integration_base,
         "remote_base": ticket.remote_base,
+        "attempts": ticket.attempts,
         "checks_reused": ticket.checks_reused_from.is_some(),
         "reused_from": ticket.checks_reused_from,
         "flaky": ticket.flaky,
@@ -158,12 +159,67 @@ fn ticket_text(ticket: &Ticket) -> String {
     if ticket.mode == Mode::Land && ticket.flaky {
         text.push_str("note: a check passed only on its retry (flaky)\n");
     }
+    if let Some(note) = reintegration_note(ticket) {
+        text.push_str(&format!("note: {note}\n"));
+    }
     if let Some(fix) = &ticket.fix {
         text.push_str(&format!("fix: {fix}\n"));
     } else if let Some(command) = again(ticket) {
         text.push_str(&format!("next: {command}\n"));
+    } else if let Some(step) = cleanup_next(ticket) {
+        text.push_str(&format!("next: {step}\n"));
     }
     text
+}
+
+/// Says that earlier candidates passed their checks and were dropped because the
+/// target moved outside the queue (each later attempt starts only after that).
+fn reintegration_note(ticket: &Ticket) -> Option<String> {
+    let passed = ticket
+        .attempts
+        .checked_sub(1)
+        .filter(|passed| *passed > 0)?;
+    if outcome_name(ticket) == "pending" {
+        return None;
+    }
+    let target = &ticket.target;
+    let earlier = if passed == 1 {
+        format!("an earlier candidate, but `{target}` moved outside the queue after that")
+    } else {
+        format!("{passed} earlier candidates, but `{target}` moved outside the queue after each")
+    };
+    Some(format!(
+        "the checks passed on {earlier}, so wheelsdown integrated again and reran them \
+         (usually a commit to `{target}` while a land runs)"
+    ))
+}
+
+/// What to do when a verified landing kept its slice for a reason other than `--keep`.
+fn cleanup_next(ticket: &Ticket) -> Option<String> {
+    let cleanup = ticket.cleanup.as_ref()?;
+    let kept: Vec<&str> = [&cleanup.worktree, &cleanup.branch, &cleanup.remote_branch]
+        .iter()
+        .filter(|resource| resource.status == "kept" && resource.reason != "--keep")
+        .map(|resource| resource.reason.as_str())
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    let id = &ticket.id;
+    // The wording of `dirty` in pipeline/cleanup.rs. A ticket keeps the config it landed
+    // with, so `allow_ignored` helps only later landings.
+    if kept
+        .iter()
+        .any(|reason| reason.contains("has an ignored file: "))
+    {
+        return Some(format!(
+            "delete that ignored file, then run `wheelsdown cleanup {id}`; if such files are \
+             always safe to delete, list their path in `[cleanup] allow_ignored` for later landings"
+        ));
+    }
+    Some(format!(
+        "resolve the reason above, then run `wheelsdown cleanup {id}`"
+    ))
 }
 
 fn cleanup_text(cleanup: &CleanupReport) -> String {

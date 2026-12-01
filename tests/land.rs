@@ -542,3 +542,43 @@ fn scratch_recovery_never_deletes_what_sits_at_its_path() {
         "mine\n"
     );
 }
+
+#[test]
+fn a_target_moved_outside_the_queue_is_named_in_the_output() {
+    let fx = Fixture::new(Some(CHECKED));
+    let repo = fx.repo.to_string_lossy().to_string();
+    // The first check run commits on the local target, as a coordination commit would.
+    fx.script(&format!(
+        "if [ ! -f \"$0.moved\" ]; then touch \"$0.moved\"; \
+         GIT_CONFIG_NOSYSTEM=1 git -C {repo} -c user.name=t -c user.email=t@example.invalid \
+         commit -q --allow-empty -m board; fi"
+    ));
+    let pinned = fx.branch("feature", "f.txt", "f\n");
+
+    let landed = fx.run(&["land", "feature", "--json"]);
+    assert_eq!(landed.code, 0, "{}", landed.stderr);
+    assert_eq!(landed.json["attempts"], 2);
+    assert!(
+        landed.stderr.contains(
+            "checks passed, but `main` moved outside the queue; \
+             integrating and checking again (attempt 2 of 3)"
+        ),
+        "{}",
+        landed.stderr
+    );
+    assert!(fx.is_ancestor(&pinned, &fx.rev("main")));
+
+    // The text result says why the checks ran twice.
+    let text = fx
+        .wheelsdown(&["wait", landed.field("id")])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(
+        stdout.contains(
+            "note: the checks passed on an earlier candidate, but `main` moved outside the \
+             queue after that"
+        ),
+        "{stdout}"
+    );
+}

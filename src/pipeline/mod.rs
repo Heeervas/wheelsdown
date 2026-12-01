@@ -23,7 +23,7 @@ mod integrate;
 mod receipt;
 
 /// How often a landing re-integrates because the target moved under it.
-const MAX_INTEGRATIONS: u32 = 3;
+pub const MAX_INTEGRATIONS: u32 = 3;
 /// Candidate refs kept for repro, besides tickets that still need them.
 const KEEP_CANDIDATES: usize = 20;
 
