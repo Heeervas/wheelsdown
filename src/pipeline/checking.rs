@@ -34,9 +34,11 @@ impl Job<'_> {
         }
         // The inputs the checks see; a receipt is keyed by exactly these.
         let before = self.input_fingerprint();
-        self.ticket.receipt_key = before
+        let keys = before
             .as_deref()
-            .and_then(|inputs| self.receipt_key(inputs));
+            .and_then(|inputs| self.receipt_keys(inputs));
+        self.ticket.receipt_family = keys.as_ref().map(|keys| keys.family.clone());
+        self.ticket.receipt_key = keys.map(|keys| keys.exact);
         let env = checks::check_environment(&self.ticket, &config, &self.secret);
         let logs = self.store.ticket_logs(&self.ticket.id)?;
         match checks::run_all(&config, &self.repo.scratch(), &env, &logs)? {

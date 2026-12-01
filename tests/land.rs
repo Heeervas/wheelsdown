@@ -561,7 +561,7 @@ fn a_target_moved_outside_the_queue_is_named_in_the_output() {
     assert!(
         landed.stderr.contains(
             "checks passed, but `main` moved outside the queue; \
-             integrating and checking again (attempt 2 of 3)"
+             integrating again (attempt 2 of 3)"
         ),
         "{}",
         landed.stderr
@@ -576,9 +576,77 @@ fn a_target_moved_outside_the_queue_is_named_in_the_output() {
     let stdout = String::from_utf8_lossy(&text.stdout);
     assert!(
         stdout.contains(
-            "note: the checks passed on an earlier candidate, but `main` moved outside the \
-             queue after that"
+            "note: `main` moved outside the queue once after the checks passed (usually a \
+             commit to `main` while a land runs), so wheelsdown integrated again and reran the \
+             checks"
         ),
         "{stdout}"
     );
+}
+
+/// Counts check runs in `check.sh.runs` and commits `file` on `main` in the main worktree
+/// the first time it runs (`file` empty: never).
+fn counting_check(fx: &Fixture, file: &str) {
+    let repo = fx.repo.to_string_lossy();
+    fx.script(&format!(
+        "echo run >> \"$0.runs\"\n\
+         if [ -n \"{file}\" ] && [ ! -f \"$0.moved\" ]; then touch \"$0.moved\"; \
+         mkdir -p \"$(dirname {repo}/{file})\"; echo moved >> {repo}/{file}; \
+         git -C {repo} add {file}; git -C {repo} -c user.name=t -c user.email=t@example.invalid commit -qm board; fi"
+    ));
+}
+
+fn runs(fx: &Fixture) -> usize {
+    let runs = fs::read_to_string(fx.marker("check.sh.runs")).unwrap_or_default();
+    runs.lines().count()
+}
+
+fn commit_on_main(fx: &Fixture, file: &str, content: &str) {
+    fs::create_dir_all(fx.repo.join(file).parent().unwrap()).unwrap();
+    fs::write(fx.repo.join(file), content).unwrap();
+    fx.git(&fx.repo, &["add", file]);
+    fx.git(&fx.repo, &["commit", "-qm", file]);
+}
+
+const IRRELEVANT: &str = "\n[receipts]\nirrelevant_paths = [\"tasks/**\", \"*.toml\"]\n";
+
+#[test]
+fn a_move_only_in_irrelevant_paths_keeps_the_passing_result() {
+    let fx = Fixture::new(Some(&format!("{CHECKED}{IRRELEVANT}")));
+    counting_check(&fx, "tasks/BOARD.md");
+    fx.branch("feature", "f.txt", "f\n");
+
+    let landed = fx.run(&["land", "feature", "--json"]);
+    assert_eq!(landed.code, 0, "{}", landed.stderr);
+    assert_eq!(runs(&fx), 1, "the move touched only tasks/");
+    assert_eq!(landed.json["attempts"], 2);
+    assert_eq!(landed.json["checks_reused"], true);
+    let ran_on = landed.json["reused_candidate"].as_str().unwrap();
+    assert_ne!(Some(ran_on), landed.json["landed"].as_str());
+    assert!(landed.stderr.contains("reusing the checks that passed on"));
+    assert_eq!(fx.git(&fx.repo, &["show", "main:tasks/BOARD.md"]), "moved");
+}
+
+#[test]
+fn a_check_result_carries_across_irrelevant_moves_only() {
+    let fx = Fixture::new(Some(&format!("{CHECKED}{IRRELEVANT}")));
+    counting_check(&fx, "");
+    let land_after = |branch: &str, file: &str, content: &str| {
+        fx.branch(branch, &format!("{branch}.txt"), "x\n");
+        assert_eq!(fx.run(&["land", branch, "--check", "--json"]).code, 0);
+        commit_on_main(&fx, file, content);
+        let landed = fx.run(&["land", branch, "--json"]);
+        assert_eq!(landed.code, 0, "{}", landed.stderr);
+        landed.json["checks_reused"].as_bool().unwrap()
+    };
+
+    assert!(land_after("board", "tasks/BOARD.md", "claimed\n"));
+    assert_eq!(runs(&fx), 1);
+    // A product file, or wheelsdown.toml even though `*.toml` matches it, needs the checks.
+    assert!(!land_after("product", "README.md", "changed\n"));
+    assert_eq!(runs(&fx), 3);
+    let config =
+        format!("{CHECKED}{IRRELEVANT}# comment\n").replace("{root}", &fx.root.to_string_lossy());
+    assert!(!land_after("config", "wheelsdown.toml", &config));
+    assert_eq!(runs(&fx), 5);
 }

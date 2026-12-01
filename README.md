@@ -133,7 +133,7 @@ To get evidence without landing anything (runs the checks, or reuses a matching 
 wheelsdown land feature --check
 ```
 
-A later `land` of the same branch, commit and note, on an unchanged target, remote and inputs, can reuse that passing result. Reuse is never guaranteed: a flaky pass, a missing receipt or changed or unobservable inputs rerun the checks ([details](docs/how-it-works.md#receipts-keying-and-reuse)).
+A later `land` of the same branch, commit and note, on an unchanged target, remote and inputs, can reuse that passing result. Reuse is never guaranteed: a flaky pass, a missing receipt or changed or unobservable inputs rerun the checks ([details](docs/how-it-works.md#receipts-keying-and-reuse)). If agents commit notes or status files to the target while landings run, list those paths in `[receipts] irrelevant_paths`: a move only there then keeps the passing result.
 
 ## Using it from an agent harness
 
@@ -197,6 +197,7 @@ Committed at the repository root of the target branch. Only `[[checks]]` is requ
 | `[[checks]]` `timeout` | `1800` | Seconds before the check's process group is killed (TERM, then KILL after 10 s). |
 | `[[checks]]` `retries` | `0` | `0` or `1`. A pass that needed the retry is flaky and never reused. |
 | `[receipts] inputs` | `[]` | Extra files or directories whose state decides whether a stored result may be reused (file content; for a directory, each entry's path, size, mtime and mode). `~` is allowed. |
+| `[receipts] irrelevant_paths` | `[]` | Git glob pathspecs from the repository root (for example `tasks/**`) that no check reads. When the target moved only there, a passing result is reused instead of rerunning the checks ([details](docs/how-it-works.md#receipts-keying-and-reuse)). `wheelsdown.toml` never counts. |
 | `[checkout] links` | `[]` | Relative paths (no `..`) symlinked from your main worktree into the scratch worktree (for example `node_modules`); they count as receipt inputs. A candidate with its own file or symlink at or on the way to a link is refused. |
 | `[git] network_timeout` | `300` | Seconds before a fetch, push or ls-remote is treated as failed. |
 | `[env] pass` | `[]` | Names of extra environment variables passed to checks. |
@@ -264,12 +265,12 @@ Explained in [docs/how-it-works.md](docs/how-it-works.md).
 
 - **Pinned input.** The branch is pinned to a full commit id at admission; later commits do not change what lands.
 - **Check commands are pinned.** Commands come from `wheelsdown.toml` on the target's base commit, not the candidate. Without one the land is refused unless `--bootstrap`. A branch changes them only by landing a commit, or once via `--bootstrap`. A branch still controls what they run: it can redefine `npm test` or edit tests and build scripts, and so weaken what a check verifies. Pinning stops it skipping or replacing the commands, not from running its own code in them.
-- **No stale green.** The scratch worktree must be exactly the candidate before and after the checks, and the inputs' state unchanged (see receipts in the doc); drift means one recheck, then refusal. Untracked and ignored files the checks write are not inspected ([details](docs/how-it-works.md#checks-and-their-environment)).
+- **No stale green.** The scratch worktree must be exactly the candidate before and after the checks, and the inputs' state unchanged (see receipts in the doc); drift means one recheck, then refusal. The one exception is opt-in: with `[receipts] irrelevant_paths`, what lands may differ from what was checked in those paths only. Untracked and ignored files the checks write are not inspected ([details](docs/how-it-works.md#checks-and-their-environment)).
 - **Compare-and-swap target.** The target moves only to the checked candidate, and only if the local target is still where it was when the merge started (which can differ from the remote base used). Otherwise wheelsdown integrates again and reruns the checks, 3 attempts in total, and says so in its output ([details](docs/how-it-works.md#target-move-and-push)).
 - **Branch worktrees are untouched.** Merging and checking happen in a private worktree, `.worktrees/wheelsdown`. The worktree with the target checked out is updated by `git merge --ff-only`; branch worktrees are untouched until cleanup.
 - **Never forced.** Pushes name the commit and are not forced. The one forced operation is the lease-protected deletion of the landed remote branch.
 - **Proof of delivery.** After a push, wheelsdown asks the remote's push URL. Without proof the result is exit `4` and nothing is cleaned up.
-- **Same checks on the push retry.** If the remote target moved to a commit the landing lacks, wheelsdown merges it once and retries. If the remote's check policy (`[[checks]]`, `env.pass`, `checkout.links`, `receipts.inputs`) differs, nothing runs and the result is exit `4`; review the changed policy before `wheelsdown resume <id>`, which runs the new checks. Edits to other keys, such as timeouts or `[cleanup]`, do not stop it ([details](docs/how-it-works.md#push-retry-and-a-changed-config)).
+- **Same checks on the push retry.** If the remote target moved to a commit the landing lacks, wheelsdown merges it once and retries. If the remote's check policy (`[[checks]]`, `env.pass`, `checkout.links`, `[receipts]`) differs, nothing runs and the result is exit `4`; review the changed policy before `wheelsdown resume <id>`, which runs the new checks. Edits to other keys, such as timeouts or `[cleanup]`, do not stop it ([details](docs/how-it-works.md#push-retry-and-a-changed-config)).
 - **Guarded cleanup.** Worktree, local branch and remote branch are all removed only if all are provably safe (including that the local branch named by the ticket's recorded target still exists and contains the landed commit), otherwise all are kept. Removal is a sequence of Git steps, not atomic. The result lists `removed`, `kept` or `absent` per resource, with the reason ([eligibility](docs/how-it-works.md#cleanup-eligibility)).
 - **Recovery from Git, not labels.** If the target or remote already has the candidate, that step is done. A check-only ticket never enters write recovery.
 - **Detached worker.** Killing the CLI does not stop a land. Git runs with terminal prompts disabled; fetch, push and ls-remote have the network timeout.

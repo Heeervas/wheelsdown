@@ -13,7 +13,7 @@ wheelsdown is a local landing queue for Git. It queues your branch, merges it on
 - Commit everything on your branch first. Only committed work is landed; the branch tip is pinned when you submit.
 - Never delete or edit `refs/wheelsdown/*`, `<git-common-dir>/wheelsdown/` or the scratch worktree (`.worktrees/wheelsdown`). Do not run checks there yourself.
 - Do not edit `wheelsdown.toml` in your branch to make checks pass: checks come from the target's committed copy.
-- Do not commit to the target branch while a land runs, not even notes or status files. If the target moves after the checks pass, wheelsdown throws that result away, merges again and reruns every check, and a `--check` result can no longer be reused.
+- Do not commit to the target branch while a land runs. If the target moves after the checks pass, wheelsdown merges again and reruns every check, and a `--check` result can no longer be reused. The exception is a commit only in paths the target's `wheelsdown.toml` lists in `[receipts] irrelevant_paths` (such as task notes): the passing result is kept. Never mix those files with other changes in one commit.
 
 ## Commands
 
@@ -55,4 +55,4 @@ Cleanup decides on your worktree, local branch and remote branch together after 
 
 ## Reading results
 
-The JSON result carries the ticket id, mode, outcome, the pinned and landed commit ids, `attempts` (more than 1 means the target moved outside the queue after the checks passed, so they ran again), whether checks were reused from an earlier ticket, a per-resource cleanup report (`removed`, `kept` or `absent`, with reasons) and, on failure, the failing check, its exit code, the last lines of output, the log path and a repro command. Non-final results carry an `again` command to continue. Quote these rather than guessing.
+The JSON result carries the ticket id, mode, outcome, the pinned and landed commit ids, `attempts` (more than 1 means the target moved outside the queue after the checks passed, so they ran again), whether checks were reused from an earlier ticket (`reused_candidate` names the commit they ran on when the target moved since, only in irrelevant paths), a per-resource cleanup report (`removed`, `kept` or `absent`, with reasons) and, on failure, the failing check, its exit code, the last lines of output, the log path and a repro command. Non-final results carry an `again` command to continue. Quote these rather than guessing.

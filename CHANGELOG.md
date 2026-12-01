@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `[receipts] irrelevant_paths`: Git glob pathspecs that no check reads, such as task notes. When the target moved only there, during a land or between `land --check` and `land`, wheelsdown merges again and reuses the passing result instead of rerunning the checks. The new base and candidate must differ from the checked ones only in those paths, never in `wheelsdown.toml`. The output says so, and the JSON names the commit the checks ran on (`reused_candidate`). Opt-in; without it nothing changes. Older versions reject the key, so upgrade wheelsdown before adding it.
 - When the target moves outside the queue after the checks passed, `land` and `wait` say so ("checks passed, but `main` moved outside the queue; integrating and checking again (attempt 2 of 3)"), the text result notes how many earlier candidates had passed, and the JSON carries `attempts`. Before, the output only showed `integrating` and `checking` again.
 - A landing that keeps its worktree or branches for a reason other than `--keep` prints a `next:` step with `wheelsdown cleanup <id>`. For an ignored file it says to delete the file first, and that `[cleanup] allow_ignored` helps later landings.
 - The skill tells agents not to commit to the target while a land runs, and never to remove a kept worktree by hand.

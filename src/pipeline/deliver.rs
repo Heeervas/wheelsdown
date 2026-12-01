@@ -180,6 +180,9 @@ impl Job<'_> {
         self.ticket.expected_local = Some(landed);
         self.ticket.integration_base = Some(tip.to_string());
         self.ticket.remote_base = Some(tip.to_string());
+        // The retry checks this merge itself: what lands no longer rests on a reused result.
+        self.ticket.checks_reused_from = None;
+        self.ticket.reused_candidate = None;
         if let Some(drift) = self.check_once()? {
             return Err(pending(format!(
                 "no stale green on the push retry: {drift}"
@@ -232,8 +235,8 @@ pub fn single_push_url(
     }
 }
 
-/// Whether two configs decide check results alike: same checks and their environment, links
-/// and inputs (timeouts for Git and cleanup settings do not change a result).
+/// Whether two configs decide check results alike: same checks and their environment, links,
+/// inputs and irrelevant paths (timeouts for Git and cleanup settings do not change a result).
 fn same_policy(left: Option<&Config>, right: Option<&Config>) -> bool {
     match (left, right) {
         (Some(left), Some(right)) => {

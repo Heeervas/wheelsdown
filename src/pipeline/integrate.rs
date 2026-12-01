@@ -30,15 +30,50 @@ impl Job<'_> {
         self.ticket.integration_base = Some(base.clone());
         self.load_config(&base)?;
         self.ticket.checks_reused_from = None;
+        self.ticket.reused_candidate = None;
         self.ticket.receipt_key = None;
+        self.ticket.receipt_family = None;
         if self.restore_receipt(&base)? {
             return Ok(());
         }
         self.reset_scratch(&base)?;
         let candidate = self.merge_pinned(&base)?;
         self.keep_candidate(&candidate)?;
-        self.ticket.candidate = Some(candidate);
+        self.ticket.candidate = Some(candidate.clone());
+        self.carry_receipt(&base, &candidate)?;
         self.save()?;
+        Ok(())
+    }
+
+    /// Reuses a passing receipt from another integration when `[receipts] irrelevant_paths`
+    /// covers every difference in both base and candidate. The scratch already holds the new
+    /// candidate; as with an exact hit, the inputs must still match the receipt's.
+    fn carry_receipt(&mut self, base: &str, candidate: &str) -> Step<()> {
+        if self.config().receipts.irrelevant_paths.is_empty() {
+            return Ok(());
+        }
+        let observed = self.input_fingerprint();
+        let Some(keys) = observed
+            .as_deref()
+            .and_then(|inputs| self.receipt_keys(inputs))
+        else {
+            return Ok(());
+        };
+        let Some(carried) = self.carried_receipt(&keys.family, base, candidate)? else {
+            return Ok(());
+        };
+        if self.scratch_drift()?.is_some() || self.input_fingerprint() != observed {
+            self.log("inputs changed while checking a reusable receipt; running the checks");
+            return Ok(());
+        }
+        self.log(&format!(
+            "checks reused from {} (passed on {}; the difference is only in irrelevant paths)",
+            carried.ticket,
+            short(&carried.candidate)
+        ));
+        self.ticket.receipt_key = Some(carried.digest);
+        self.ticket.checks_reused_from = Some(carried.ticket);
+        self.ticket.reused_candidate = Some(carried.candidate);
         Ok(())
     }
 

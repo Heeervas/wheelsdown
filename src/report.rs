@@ -105,6 +105,7 @@ pub fn ticket_json(ticket: &Ticket) -> Value {
         "attempts": ticket.attempts,
         "checks_reused": ticket.checks_reused_from.is_some(),
         "reused_from": ticket.checks_reused_from,
+        "reused_candidate": ticket.reused_candidate,
         "flaky": ticket.flaky,
         "worker_pid": ticket.worker_pid,
         "cleanup": ticket.cleanup,
@@ -162,6 +163,9 @@ fn ticket_text(ticket: &Ticket) -> String {
     if let Some(note) = reintegration_note(ticket) {
         text.push_str(&format!("note: {note}\n"));
     }
+    if ticket.reused_candidate.is_some() {
+        text.push_str(&format!("note: {}\n", reused_text(ticket)));
+    }
     if let Some(fix) = &ticket.fix {
         text.push_str(&format!("fix: {fix}\n"));
     } else if let Some(command) = again(ticket) {
@@ -172,26 +176,39 @@ fn ticket_text(ticket: &Ticket) -> String {
     text
 }
 
-/// Says that earlier candidates passed their checks and were dropped because the
-/// target moved outside the queue (each later attempt starts only after that).
+/// Says that the target moved outside the queue after the checks passed, so wheelsdown
+/// integrated again (each later attempt starts only after that).
 fn reintegration_note(ticket: &Ticket) -> Option<String> {
-    let passed = ticket
-        .attempts
-        .checked_sub(1)
-        .filter(|passed| *passed > 0)?;
+    let moves = ticket.attempts.checked_sub(1).filter(|moves| *moves > 0)?;
     if outcome_name(ticket) == "pending" {
         return None;
     }
     let target = &ticket.target;
-    let earlier = if passed == 1 {
-        format!("an earlier candidate, but `{target}` moved outside the queue after that")
+    let times = if moves == 1 {
+        "once".to_string()
     } else {
-        format!("{passed} earlier candidates, but `{target}` moved outside the queue after each")
+        format!("{moves} times")
+    };
+    let then = if ticket.reused_candidate.is_some() {
+        "kept the passing result (see below)"
+    } else {
+        "reran the checks"
     };
     Some(format!(
-        "the checks passed on {earlier}, so wheelsdown integrated again and reran them \
-         (usually a commit to `{target}` while a land runs)"
+        "`{target}` moved outside the queue {times} after the checks passed (usually a commit \
+         to `{target}` while a land runs), so wheelsdown integrated again and {then}"
     ))
+}
+
+/// Where reused checks ran when that was another integration than the candidate.
+pub fn reused_text(ticket: &Ticket) -> String {
+    let ran_on = short(ticket.reused_candidate.as_deref().unwrap_or_default());
+    let from = ticket.checks_reused_from.as_deref().unwrap_or_default();
+    format!(
+        "reusing the checks that passed on {ran_on} (ticket {from}): `{}` changed since only \
+         in `[receipts] irrelevant_paths`",
+        ticket.target
+    )
 }
 
 /// What to do when a verified landing kept its slice for a reason other than `--keep`.

@@ -57,6 +57,8 @@ command = "{command}"
 # Extra files or directories that decide whether a stored check result may be reused.
 # [receipts]
 # inputs = ["rust-toolchain.toml"]
+# Paths no check reads, such as task notes: a target move only there keeps a passing result.
+# irrelevant_paths = ["tasks/**"]
 
 # [git]
 # network_timeout = 300   # seconds for fetch, push and ls-remote

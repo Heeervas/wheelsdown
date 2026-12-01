@@ -129,6 +129,8 @@ pub fn land(args: &LandArgs) -> Result<i32, CliError> {
         checks_reused_from: None,
         cleanup: None,
         receipt_key: None,
+        receipt_family: None,
+        reused_candidate: None,
         cleanup_plan: None,
         added_pass_names: Vec::new(),
         policy_review: None,
@@ -348,6 +350,7 @@ fn observe(repo: &Repo, store: &Store, id: &str, args: &ObserveArgs) -> Result<i
     let limit = args.wait_timeout.map(Duration::from_secs);
     let mut last_phase = None;
     let mut last_attempt = 0;
+    let mut last_reused = None;
     let mut last_kick = Instant::now();
     loop {
         let ticket = store.find(id)?;
@@ -361,13 +364,17 @@ fn observe(repo: &Repo, store: &Store, id: &str, args: &ObserveArgs) -> Result<i
             if ticket.attempts > 1 {
                 eprintln!(
                     "wheelsdown: {id}: checks passed, but `{}` moved outside the queue; \
-                     integrating and checking again (attempt {} of {})",
+                     integrating again (attempt {} of {})",
                     ticket.target,
                     ticket.attempts,
                     crate::pipeline::MAX_INTEGRATIONS
                 );
             }
             last_attempt = ticket.attempts;
+        }
+        if ticket.reused_candidate.is_some() && ticket.reused_candidate != last_reused {
+            eprintln!("wheelsdown: {id}: {}", report::reused_text(&ticket));
+            last_reused = ticket.reused_candidate.clone();
         }
         if last_phase != Some(ticket.phase) {
             eprintln!("wheelsdown: {id}: {}", ticket.phase.name());

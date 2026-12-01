@@ -44,6 +44,12 @@ pub struct Check {
 pub struct Receipts {
     #[serde(default)]
     pub inputs: Vec<String>,
+    /// Git glob pathspecs, from the repository root, that no check reads. A passing result
+    /// also holds for an integration whose base and candidate differ from the checked ones
+    /// only there. Left out of the serialized config when empty, so receipt keys of configs
+    /// without it do not change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub irrelevant_paths: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
@@ -138,6 +144,16 @@ impl Config {
                 );
             }
         }
+        for pattern in &self.receipts.irrelevant_paths {
+            let climbs = pattern.split('/').any(|part| part == "..");
+            let magic = pattern.starts_with(':') || pattern.starts_with('/');
+            if pattern.trim().is_empty() || climbs || magic || pattern.contains('\0') {
+                bail!(
+                    "wheelsdown.toml: receipts.irrelevant_paths `{pattern}` must be a glob \
+                     relative to the repository root, without `..` or a leading `/` or `:`"
+                );
+            }
+        }
         Ok(())
     }
 
@@ -168,6 +184,17 @@ mod tests {
         assert!(parse("node_modules").is_ok());
         assert!(parse("frontend/node_modules").is_ok());
         for bad in ["/etc", "../shared", "a/../../b", "./x", ""] {
+            assert!(parse(bad).is_err(), "{bad} must be refused");
+        }
+    }
+
+    #[test]
+    fn irrelevant_paths_are_plain_globs_from_the_root() {
+        let parse =
+            |glob: &str| Config::parse(&format!("[receipts]\nirrelevant_paths = [\"{glob}\"]\n"));
+        assert!(parse("tasks/**").is_ok());
+        assert!(parse("STATE.md").is_ok());
+        for bad in ["../x", "tasks/../src", "/abs", ":(attr:x)y", " "] {
             assert!(parse(bad).is_err(), "{bad} must be refused");
         }
     }

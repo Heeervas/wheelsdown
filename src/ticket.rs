@@ -175,6 +175,13 @@ pub struct Ticket {
     /// Receipt key of the inputs the checks last saw (or of the receipt reused).
     #[serde(default)]
     pub receipt_key: Option<String>,
+    /// `receipt_key` without the bases (see `Receipt::family`).
+    #[serde(default)]
+    pub receipt_family: Option<String>,
+    /// The commit the reused checks ran on, when it is not the candidate: the target moved
+    /// since, only in `[receipts] irrelevant_paths`.
+    #[serde(default)]
+    pub reused_candidate: Option<String>,
     /// Exact resources cleanup decided to remove, journaled before removing any of them.
     #[serde(default)]
     pub cleanup_plan: Option<CleanupPlan>,

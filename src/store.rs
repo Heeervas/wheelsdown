@@ -25,6 +25,13 @@ pub struct Receipt {
     pub candidate: String,
     pub ticket: String,
     pub created_at: u64,
+    /// The integration base the candidate was merged onto.
+    #[serde(default)]
+    pub base: Option<String>,
+    /// Digest of the key without the bases: receipts of the same branch, note, config,
+    /// environment and inputs share it. Only those can carry across `irrelevant_paths`.
+    #[serde(default)]
+    pub family: Option<String>,
 }
 
 pub struct Store {
