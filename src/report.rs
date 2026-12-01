@@ -189,14 +189,14 @@ fn reintegration_note(ticket: &Ticket) -> Option<String> {
     } else {
         format!("{moves} times")
     };
-    let then = if ticket.reused_candidate.is_some() {
-        "kept the passing result (see below)"
+    let reused = if ticket.reused_candidate.is_some() {
+        " and reused the passing result (see below)"
     } else {
-        "reran the checks"
+        ""
     };
     Some(format!(
         "`{target}` moved outside the queue {times} after the checks passed (usually a commit \
-         to `{target}` while a land runs), so wheelsdown integrated again and {then}"
+         to `{target}` while a land runs), so wheelsdown integrated again{reused}"
     ))
 }
 

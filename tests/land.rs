@@ -577,8 +577,7 @@ fn a_target_moved_outside_the_queue_is_named_in_the_output() {
     assert!(
         stdout.contains(
             "note: `main` moved outside the queue once after the checks passed (usually a \
-             commit to `main` while a land runs), so wheelsdown integrated again and reran the \
-             checks"
+             commit to `main` while a land runs), so wheelsdown integrated again\n"
         ),
         "{stdout}"
     );
@@ -631,22 +630,48 @@ fn a_move_only_in_irrelevant_paths_keeps_the_passing_result() {
 fn a_check_result_carries_across_irrelevant_moves_only() {
     let fx = Fixture::new(Some(&format!("{CHECKED}{IRRELEVANT}")));
     counting_check(&fx, "");
-    let land_after = |branch: &str, file: &str, content: &str| {
+    let land_after = |branch: &str, move_main: &dyn Fn()| {
         fx.branch(branch, &format!("{branch}.txt"), "x\n");
         assert_eq!(fx.run(&["land", branch, "--check", "--json"]).code, 0);
-        commit_on_main(&fx, file, content);
+        move_main();
         let landed = fx.run(&["land", branch, "--json"]);
         assert_eq!(landed.code, 0, "{}", landed.stderr);
         landed.json["checks_reused"].as_bool().unwrap()
     };
 
-    assert!(land_after("board", "tasks/BOARD.md", "claimed\n"));
+    assert!(land_after("board", &|| commit_on_main(
+        &fx,
+        "tasks/BOARD.md",
+        "claimed\n"
+    )));
     assert_eq!(runs(&fx), 1);
     // A product file, or wheelsdown.toml even though `*.toml` matches it, needs the checks.
-    assert!(!land_after("product", "README.md", "changed\n"));
+    assert!(!land_after("product", &|| commit_on_main(
+        &fx,
+        "README.md",
+        "changed\n"
+    )));
     assert_eq!(runs(&fx), 3);
     let config =
         format!("{CHECKED}{IRRELEVANT}# comment\n").replace("{root}", &fx.root.to_string_lossy());
-    assert!(!land_after("config", "wheelsdown.toml", &config));
+    assert!(!land_after("config", &|| commit_on_main(
+        &fx,
+        "wheelsdown.toml",
+        &config
+    )));
     assert_eq!(runs(&fx), 5);
+    // So does a submodule moving, even where Git config hides submodule changes.
+    fx.git(&fx.repo, &["config", "diff.ignoreSubmodules", "all"]);
+    let gitlink = |commit: &str| {
+        let entry = format!("160000,{commit},lib");
+        fx.git(&fx.repo, &["update-index", "--add", "--cacheinfo", &entry]);
+        fx.git(
+            &fx.repo,
+            &["-c", "diff.ignoreSubmodules=none", "commit", "-qm", "lib"],
+        );
+    };
+    gitlink(&fx.rev("main~1"));
+    let other = fx.rev("main");
+    assert!(!land_after("submodule", &|| gitlink(&other)));
+    assert_eq!(runs(&fx), 7);
 }

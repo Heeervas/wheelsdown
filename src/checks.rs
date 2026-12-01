@@ -210,14 +210,22 @@ pub fn fingerprint(paths: &[PathBuf]) -> Option<String> {
     for path in paths {
         hasher.update(path.to_string_lossy().as_bytes());
         hasher.update([0]);
+        // A type tag (and a file's length) keeps a missing path, a file and a directory
+        // listing from hashing alike.
         match fs::metadata(path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => hasher.update(b"missing"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => hasher.update(b"M"),
             Err(_) => return None,
             Ok(meta) if meta.is_dir() => {
+                hasher.update(b"D");
                 let root = fs::canonicalize(path).ok()?;
                 walk(&root, &root, &mut hasher).ok()?;
             }
-            Ok(_) => hasher.update(fs::read(path).ok()?),
+            Ok(_) => {
+                let content = fs::read(path).ok()?;
+                hasher.update(b"F");
+                hasher.update((content.len() as u64).to_le_bytes());
+                hasher.update(content);
+            }
         }
         hasher.update([0]);
     }
@@ -262,4 +270,20 @@ fn walk(root: &Path, directory: &Path, hasher: &mut Sha256) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_input_never_hashes_like_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input");
+        let missing = fingerprint(std::slice::from_ref(&input));
+        fs::write(&input, "M").unwrap();
+        assert_ne!(fingerprint(std::slice::from_ref(&input)), missing);
+        fs::write(&input, "missing").unwrap();
+        assert_ne!(fingerprint(std::slice::from_ref(&input)), missing);
+    }
 }

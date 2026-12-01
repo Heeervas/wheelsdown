@@ -16,6 +16,9 @@ impl Job<'_> {
             "{drift}; rechecking on a freshly prepared candidate"
         ));
         self.integrate()?;
+        // The recheck runs the checks itself, whatever receipt integrate found.
+        self.ticket.checks_reused_from = None;
+        self.ticket.reused_candidate = None;
         match self.check_once()? {
             None => Ok(()),
             Some(again) => Err(refused(

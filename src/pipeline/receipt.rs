@@ -113,8 +113,9 @@ impl Job<'_> {
         Ok(Some((receipt.candidate, receipt.ticket)))
     }
 
-    /// The newest receipt of `family` that passed on another integration, if both its base
-    /// and its candidate differ from `base` and `candidate` only in irrelevant paths.
+    /// The newest receipt of `family` that passed on another integration, if its comparison
+    /// base, integration base and candidate (everything the checks see besides the pinned
+    /// commit) differ from this ticket's only in irrelevant paths.
     pub(super) fn carried_receipt(
         &self,
         family: &str,
@@ -129,15 +130,19 @@ impl Job<'_> {
             .collect();
         receipts.sort_by_key(|receipt| std::cmp::Reverse(receipt.created_at));
         let cwd = &self.repo.common;
+        let comparison = self.ticket.comparison_base.clone().unwrap_or_default();
         for receipt in receipts {
-            let Some(receipt_base) = receipt.base.as_deref() else {
+            let (Some(receipt_base), Some(receipt_comparison)) =
+                (receipt.base.as_deref(), receipt.comparison.as_deref())
+            else {
                 continue;
             };
             let kept = self.git.resolve(cwd, &Self::receipt_ref(&receipt.digest))?;
             if kept.as_deref() != Some(receipt.candidate.as_str()) {
                 continue;
             }
-            if self.only_irrelevant(receipt_base, base)?
+            if self.only_irrelevant(receipt_comparison, &comparison)?
+                && self.only_irrelevant(receipt_base, base)?
                 && self.only_irrelevant(&receipt.candidate, candidate)?
             {
                 return Ok(Some(Carried {
@@ -165,6 +170,8 @@ impl Job<'_> {
             "--quiet",
             "--no-ext-diff",
             "--no-textconv",
+            // A gitlink change must count even if the repository sets diff.ignoreSubmodules.
+            "--ignore-submodules=none",
             from,
             to,
             "--",
@@ -199,6 +206,7 @@ impl Job<'_> {
             ticket: self.ticket.id.clone(),
             created_at: crate::now(),
             base: self.ticket.integration_base.clone(),
+            comparison: self.ticket.comparison_base.clone(),
             family: self.ticket.receipt_family.clone(),
         })?;
         if let Err(error) = self.prune_receipts() {

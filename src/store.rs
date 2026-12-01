@@ -28,6 +28,9 @@ pub struct Receipt {
     /// The integration base the candidate was merged onto.
     #[serde(default)]
     pub base: Option<String>,
+    /// The comparison base the checks saw as `WHEELSDOWN_BASE`.
+    #[serde(default)]
+    pub comparison: Option<String>,
     /// Digest of the key without the bases: receipts of the same branch, note, config,
     /// environment and inputs share it. Only those can carry across `irrelevant_paths`.
     #[serde(default)]

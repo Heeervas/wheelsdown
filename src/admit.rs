@@ -356,25 +356,29 @@ fn observe(repo: &Repo, store: &Store, id: &str, args: &ObserveArgs) -> Result<i
         let ticket = store.find(id)?;
         let settled = ticket.is_terminal() || ticket.state == State::NeedsResume;
         let detached = args.no_wait || limit.is_some_and(|limit| started.elapsed() >= limit);
+        // Announced also from the final snapshot, so a quick last step is not lost between
+        // polls; a ticket that was already settled when we attached gets only its result.
+        if !settled || last_phase.is_some() {
+            if ticket.attempts > last_attempt {
+                // A later attempt starts only after the checks passed and the target moved.
+                if ticket.attempts > 1 {
+                    eprintln!(
+                        "wheelsdown: {id}: checks passed, but `{}` moved outside the queue; \
+                         integrating again (attempt {} of {})",
+                        ticket.target,
+                        ticket.attempts,
+                        crate::pipeline::MAX_INTEGRATIONS
+                    );
+                }
+                last_attempt = ticket.attempts;
+            }
+            if ticket.reused_candidate.is_some() && ticket.reused_candidate != last_reused {
+                eprintln!("wheelsdown: {id}: {}", report::reused_text(&ticket));
+                last_reused = ticket.reused_candidate.clone();
+            }
+        }
         if settled || detached {
             return Ok(report::print_ticket(&ticket, args.json));
-        }
-        if ticket.attempts > last_attempt {
-            // A later attempt starts only after the checks passed and the target moved.
-            if ticket.attempts > 1 {
-                eprintln!(
-                    "wheelsdown: {id}: checks passed, but `{}` moved outside the queue; \
-                     integrating again (attempt {} of {})",
-                    ticket.target,
-                    ticket.attempts,
-                    crate::pipeline::MAX_INTEGRATIONS
-                );
-            }
-            last_attempt = ticket.attempts;
-        }
-        if ticket.reused_candidate.is_some() && ticket.reused_candidate != last_reused {
-            eprintln!("wheelsdown: {id}: {}", report::reused_text(&ticket));
-            last_reused = ticket.reused_candidate.clone();
         }
         if last_phase != Some(ticket.phase) {
             eprintln!("wheelsdown: {id}: {}", ticket.phase.name());
