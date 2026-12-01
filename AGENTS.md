@@ -11,6 +11,7 @@ wheelsdown is a Rust CLI: a local, account-free landing queue for Git. Read `REA
 - `skills/wheelsdown/SKILL.md` the agent skill, embedded in the binary by `wheelsdown skill`. Keep it free of relative links.
 - `assets/` icon and social preview. `install.sh` release installer. `.github/workflows/` CI and release.
 - Runtime state lives in `<git-common-dir>/wheelsdown/`, never in the repository tree.
+- `tasks/` is git-ignored: maintainers may keep private task notes there (board, roadmap, brainstorm and task records). `tasks/archive/` is history; read it only when asked.
 
 ## Gates
 
