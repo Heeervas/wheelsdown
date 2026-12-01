@@ -1,0 +1,16 @@
+# wheelsdown lands itself: the three gates from AGENTS.md, as CI runs them.
+target = "main"
+remote = "origin"
+
+[[checks]]
+name = "fmt"
+command = "cargo fmt --check"
+
+[[checks]]
+name = "clippy"
+command = "cargo clippy --all-targets --locked -- -D warnings"
+
+[[checks]]
+name = "test"
+command = "cargo test --locked"
+timeout = 1200
