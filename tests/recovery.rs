@@ -236,3 +236,37 @@ fn a_delayed_cleanup_keeps_a_slice_the_target_rolled_back() {
     assert!(fx.root.join("wt-undone/undone.txt").exists());
     assert_eq!(fx.rev("undone"), tip);
 }
+
+#[test]
+fn a_slice_kept_for_an_ignored_file_says_how_to_retire_it() {
+    let fx = Fixture::new(Some(CHECKED));
+    let exclude = fx.repo.join(".git/info/exclude");
+    let mut patterns = fs::read_to_string(&exclude).unwrap_or_default();
+    patterns.push_str("out/\n");
+    fs::write(&exclude, patterns).unwrap();
+    fx.branch("built", "built.txt", "x\n");
+    let output = fx.root.join("wt-built/out");
+    fs::create_dir_all(&output).unwrap();
+    fs::write(output.join("report.txt"), "generated\n").unwrap();
+
+    let landed = fx.run(&["land", "built", "--json"]);
+    assert_eq!(landed.code, 0, "{}", landed.stderr);
+    assert_eq!(landed.json["cleanup"]["worktree"]["status"], "kept");
+    let id = landed.field("id");
+    let text = fx.wheelsdown(&["wait", id]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(
+        stdout.contains(&format!(
+            "next: delete that ignored file, then run `wheelsdown cleanup {id}`"
+        )),
+        "{stdout}"
+    );
+
+    // Following the hint retires the slice.
+    fs::remove_dir_all(&output).unwrap();
+    let retired = fx.run(&["cleanup", id, "--json"]);
+    assert_eq!(retired.code, 0, "{}", retired.stderr);
+    assert_eq!(retired.json["cleanup"]["worktree"]["status"], "removed");
+    assert_eq!(retired.json["cleanup"]["branch"]["status"], "removed");
+    assert!(!fx.root.join("wt-built").exists());
+}

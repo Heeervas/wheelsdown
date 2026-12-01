@@ -265,7 +265,7 @@ Explained in [docs/how-it-works.md](docs/how-it-works.md).
 - **Pinned input.** The branch is pinned to a full commit id at admission; later commits do not change what lands.
 - **Check commands are pinned.** Commands come from `wheelsdown.toml` on the target's base commit, not the candidate. Without one the land is refused unless `--bootstrap`. A branch changes them only by landing a commit, or once via `--bootstrap`. A branch still controls what they run: it can redefine `npm test` or edit tests and build scripts, and so weaken what a check verifies. Pinning stops it skipping or replacing the commands, not from running its own code in them.
 - **No stale green.** The scratch worktree must be exactly the candidate before and after the checks, and the inputs' state unchanged (see receipts in the doc); drift means one recheck, then refusal. Untracked and ignored files the checks write are not inspected ([details](docs/how-it-works.md#checks-and-their-environment)).
-- **Compare-and-swap target.** The target moves only to the checked candidate, and only if the local target is still where it was when the merge started (which can differ from the remote base used). Otherwise wheelsdown integrates again, 3 attempts in total ([details](docs/how-it-works.md#target-move-and-push)).
+- **Compare-and-swap target.** The target moves only to the checked candidate, and only if the local target is still where it was when the merge started (which can differ from the remote base used). Otherwise wheelsdown integrates again and reruns the checks, 3 attempts in total, and says so in its output ([details](docs/how-it-works.md#target-move-and-push)).
 - **Branch worktrees are untouched.** Merging and checking happen in a private worktree, `.worktrees/wheelsdown`. The worktree with the target checked out is updated by `git merge --ff-only`; branch worktrees are untouched until cleanup.
 - **Never forced.** Pushes name the commit and are not forced. The one forced operation is the lease-protected deletion of the landed remote branch.
 - **Proof of delivery.** After a push, wheelsdown asks the remote's push URL. Without proof the result is exit `4` and nothing is cleaned up.
@@ -308,7 +308,7 @@ Honest summary: if you need batching today, look at mergetrain. If you use Claud
 
 **Does it need GitHub?** No. Any remote that accepts a normal `git push` works, including a bare repository on disk. With no `remote`, landings are local only.
 
-**Why was my worktree kept?** `wheelsdown status --json` and the result give per-resource reasons: `--keep`, untracked or ignored files, a branch that moved after submission, or a process using the directory (often the shell you ran `land` from). Fix that, then run `wheelsdown cleanup <id>`.
+**Why was my worktree kept?** `wheelsdown status --json` and the result give per-resource reasons: `--keep`, untracked or ignored files, a branch that moved after submission, or a process using the directory (often the shell you ran `land` from). Fix that, then run `wheelsdown cleanup <id>`; the text result prints that step. A ticket keeps the config it landed with, so adding a path to `[cleanup] allow_ignored` helps later landings, not that one.
 
 **Where is the state?** In `<git-common-dir>/wheelsdown/` (tickets, logs, receipts) and `refs/wheelsdown/` (last 20 candidates, newest 50 receipts). Do not delete these by hand.
 

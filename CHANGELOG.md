@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- When the target moves outside the queue after the checks passed, `land` and `wait` say so ("checks passed, but `main` moved outside the queue; integrating and checking again (attempt 2 of 3)"), the text result notes how many earlier candidates had passed, and the JSON carries `attempts`. Before, the output only showed `integrating` and `checking` again.
+- A landing that keeps its worktree or branches for a reason other than `--keep` prints a `next:` step with `wheelsdown cleanup <id>`. For an ignored file it says to delete the file first, and that `[cleanup] allow_ignored` helps later landings.
+- The skill tells agents not to commit to the target while a land runs, and never to remove a kept worktree by hand.
+
 ## 0.1.2 (2026-11-30)
 
 - When Git has no credentials for the remote in the submitter's environment (for example an isolated `HOME` with no credential helper), the fix says so and names the `HOME` it used, instead of telling you to check that the remote is reachable.

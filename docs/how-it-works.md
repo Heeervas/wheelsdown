@@ -60,7 +60,7 @@ Retention: the newest 50 receipts and the last 20 candidates, plus any a pending
 
 ## Target move and push
 
-The local target moves only to the checked candidate, and only if it is still at the tip recorded when the merge started (compare-and-swap). That tip can differ from the remote base the merge used. If the target moved, wheelsdown integrates again; the limit is 3 integration attempts in total, then the ticket is refused. The worktree that has the target checked out is updated by `git merge --ff-only`, which Git refuses if it would overwrite local files. Branch worktrees are untouched until cleanup.
+The local target moves only to the checked candidate, and only if it is still at the tip recorded when the merge started (compare-and-swap). That tip can differ from the remote base the merge used. If the target moved, wheelsdown integrates again and reruns the checks; the limit is 3 integration attempts in total, then the ticket is refused. A move always comes from outside the queue (the run lock serializes landings), usually a commit on the target while the land runs. `land` and `wait` print a line when it happens, the result says how many earlier candidates had passed, and the JSON carries `attempts`. The worktree that has the target checked out is updated by `git merge --ff-only`, which Git refuses if it would overwrite local files. Branch worktrees are untouched until cleanup.
 
 The merge commit message is `Merge <branch>` or `Merge <branch>: <note>`.
 
