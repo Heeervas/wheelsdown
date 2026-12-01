@@ -14,3 +14,7 @@ command = "cargo clippy --all-targets --locked -- -D warnings"
 name = "test"
 command = "cargo test --locked"
 timeout = 1200
+
+[cleanup]
+# Cargo build output in a landed worktree is always safe to delete.
+allow_ignored = ["target"]
