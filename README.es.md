@@ -66,19 +66,19 @@ Cada paso queda registrado en un ticket. Tras una caída, el siguiente `land`, `
 Linux, x86_64 o aarch64. Descarga la release fijada, verifica su SHA-256 (el checksum viene de la misma release, así que detecta una descarga corrupta, no una release manipulada) e instala en `~/.local/bin`:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/Heeervas/wheelsdown/v0.1.2/install.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/Heeervas/wheelsdown/v0.1.3/install.sh | sh
 ```
 
 Si prefieres leerlo antes, descarga e inspecciona `install.sh` y luego ejecuta `sh install.sh`.
 
-- `WHEELSDOWN_VERSION=0.1.2` elige una release; `WHEELSDOWN_INSTALL_DIR` cambia el directorio de destino.
+- `WHEELSDOWN_VERSION=0.1.3` elige una release; `WHEELSDOWN_INSTALL_DIR` cambia el directorio de destino.
 - `--wt-land` crea además el enlace `wt-land` que usa Worktrunk (más abajo).
 - Rechaza un checksum que no coincide o una plataforma no soportada. Cada [release](https://github.com/Heeervas/wheelsdown/releases) incluye `wheelsdown-<target>.tar.gz` y un `.sha256`. Desde v0.1.1 cada archivo tiene además una attestation de procedencia de build de GitHub; verifica uno descargado con `gh attestation verify wheelsdown-<target>.tar.gz -R Heeervas/wheelsdown` (el instalador solo comprueba el checksum).
 
 ### Desde el código fuente
 
 ```sh
-cargo install --locked --git https://github.com/Heeervas/wheelsdown --tag v0.1.2
+cargo install --locked --git https://github.com/Heeervas/wheelsdown --tag v0.1.3
 ```
 
 ### Complemento recomendado: Worktrunk, fijado en v0.83.0

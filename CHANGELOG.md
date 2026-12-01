@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.3 (2026-12-01)
 
 - `[receipts] irrelevant_paths`: Git glob pathspecs that no check reads, such as task notes. When the target moved only there, during a land or between `land --check` and `land`, wheelsdown merges again and reuses the passing result instead of rerunning the checks. The new base and candidate must differ from the checked ones only in those paths, never in `wheelsdown.toml`. The output says so, and the JSON names the commit the checks ran on (`reused_candidate`). Opt-in; without it nothing changes. Older versions reject the key, so upgrade wheelsdown before adding it.
 - Receipt input fingerprints tell a missing path from a file with the same bytes (a file containing `missing` hashed like an absent one). In projects that declare `[receipts] inputs` or `[checkout] links`, stored receipts no longer match after upgrading, so the next landing of each branch reruns its checks once.

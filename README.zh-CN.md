@@ -66,19 +66,19 @@ wheelsdown 在你的本机上让落地操作串行执行，不需要服务器、
 Linux，x86_64 或 aarch64。脚本会下载固定版本的发布包，校验其 SHA-256（校验和来自同一个发布版本，因此它只能发现下载损坏，无法发现发布版本被篡改），并安装到 `~/.local/bin`：
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/Heeervas/wheelsdown/v0.1.2/install.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/Heeervas/wheelsdown/v0.1.3/install.sh | sh
 ```
 
 如果想先阅读脚本，请下载并检查 `install.sh`，再运行 `sh install.sh`。
 
-- `WHEELSDOWN_VERSION=0.1.2` 用于选择发布版本；`WHEELSDOWN_INSTALL_DIR` 用于更改安装目录。
+- `WHEELSDOWN_VERSION=0.1.3` 用于选择发布版本；`WHEELSDOWN_INSTALL_DIR` 用于更改安装目录。
 - `--wt-land` 还会创建供 Worktrunk 使用的 `wt-land` 链接（见下文）。
 - 校验和不匹配或平台不受支持时，脚本会拒绝安装。每个[发布版本](https://github.com/Heeervas/wheelsdown/releases)都提供 `wheelsdown-<target>.tar.gz` 和对应的 `.sha256` 文件。自 v0.1.1 起，每个压缩包还附带 GitHub 构建来源证明（attestation）；可用 `gh attestation verify wheelsdown-<target>.tar.gz -R Heeervas/wheelsdown` 校验已下载的压缩包（安装脚本只校验校验和）。
 
 ### 从源码安装
 
 ```sh
-cargo install --locked --git https://github.com/Heeervas/wheelsdown --tag v0.1.2
+cargo install --locked --git https://github.com/Heeervas/wheelsdown --tag v0.1.3
 ```
 
 ### 推荐搭配：Worktrunk（固定为 v0.83.0）
