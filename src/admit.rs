@@ -149,21 +149,22 @@ pub fn land(args: &LandArgs) -> Result<i32, CliError> {
     );
     eprintln!("wheelsdown: if this call is interrupted, reattach with: wheelsdown wait {id}");
     worker::kick(&repo, &store)?;
-    observe(&repo, &store, id, &args.observe)
+    observe(&repo, &store, id, &args.observe, true)
 }
 
 pub fn wait(id: &str, args: &ObserveArgs) -> Result<i32, CliError> {
     let cwd = std::env::current_dir().map_err(anyhow::Error::from)?;
     let repo = Repo::discover(&cwd)?;
     let store = Store::open(repo.state())?;
-    store.find(id).map_err(|error| {
+    let found = store.find(id).map_err(|error| {
         CliError::new(
             format!("{error:#}"),
             "run `wheelsdown status` to list tickets",
         )
     })?;
+    let pending = !found.is_terminal() && found.state != State::NeedsResume;
     worker::kick(&repo, &store)?;
-    observe(&repo, &store, id, args)
+    observe(&repo, &store, id, args, pending)
 }
 
 /// What a re-queued ticket should do.
@@ -210,7 +211,7 @@ pub fn requeue(id: &str, again: Again, args: &ObserveArgs) -> Result<i32, CliErr
     }
     eprintln!("wheelsdown: ticket {id} queued again; reattach with: wheelsdown wait {id}");
     worker::kick(&repo, &store)?;
-    observe(&repo, &store, id, args)
+    observe(&repo, &store, id, args, true)
 }
 
 /// Re-queues the ticket, or returns it unchanged when there is nothing to do.
@@ -345,7 +346,13 @@ fn new_id(ticket: &Ticket, taken: impl Fn(&str) -> bool) -> String {
 }
 
 /// Follows a ticket until it is terminal or parked, or the observer is told to detach.
-fn observe(repo: &Repo, store: &Store, id: &str, args: &ObserveArgs) -> Result<i32, CliError> {
+fn observe(
+    repo: &Repo,
+    store: &Store,
+    id: &str,
+    args: &ObserveArgs,
+    pending_at_start: bool,
+) -> Result<i32, CliError> {
     let started = Instant::now();
     let limit = args.wait_timeout.map(Duration::from_secs);
     let mut last_phase = None;
@@ -358,7 +365,7 @@ fn observe(repo: &Repo, store: &Store, id: &str, args: &ObserveArgs) -> Result<i
         let detached = args.no_wait || limit.is_some_and(|limit| started.elapsed() >= limit);
         // Announced also from the final snapshot, so a quick last step is not lost between
         // polls; a ticket that was already settled when we attached gets only its result.
-        if !settled || last_phase.is_some() {
+        if !settled || pending_at_start {
             if ticket.attempts > last_attempt {
                 // A later attempt starts only after the checks passed and the target moved.
                 if ticket.attempts > 1 {

@@ -13,7 +13,7 @@ wheelsdown is a local landing queue for Git. It queues your branch, merges it on
 - Commit everything on your branch first. Only committed work is landed; the branch tip is pinned when you submit.
 - Never delete or edit `refs/wheelsdown/*`, `<git-common-dir>/wheelsdown/` or the scratch worktree (`.worktrees/wheelsdown`). Do not run checks there yourself.
 - Do not edit `wheelsdown.toml` in your branch to make checks pass: checks come from the target's committed copy.
-- Do not commit to the target branch while a land runs. If the target moves after the checks pass, wheelsdown merges again and reruns every check, and a `--check` result can no longer be reused. The exception is a commit only in paths the target's `wheelsdown.toml` lists in `[receipts] irrelevant_paths` (such as task notes): the passing result is kept. Never mix those files with other changes in one commit.
+- Do not commit to the target branch while a land runs. If the target moves after the checks pass, wheelsdown merges again and reruns the checks, and a `--check` result cannot be reused, unless the move touched only paths the target's `wheelsdown.toml` lists in `[receipts] irrelevant_paths` (such as task notes). Never mix those files with other changes in one commit.
 
 ## Commands
 

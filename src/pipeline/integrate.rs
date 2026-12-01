@@ -4,6 +4,11 @@ use super::*;
 
 impl Job<'_> {
     pub(super) fn integrate(&mut self) -> Step<()> {
+        self.integrate_with(true)
+    }
+
+    /// Integrates; with `reuse`, a matching receipt may stand in for the checks.
+    pub(super) fn integrate_with(&mut self, reuse: bool) -> Step<()> {
         self.set_phase(Phase::Integrating)?;
         let target_ref = format!("refs/heads/{}", self.ticket.target);
         let Some(local) = self.git.resolve(&self.repo.common, &target_ref)? else {
@@ -33,14 +38,16 @@ impl Job<'_> {
         self.ticket.reused_candidate = None;
         self.ticket.receipt_key = None;
         self.ticket.receipt_family = None;
-        if self.restore_receipt(&base)? {
+        if reuse && self.restore_receipt(&base)? {
             return Ok(());
         }
         self.reset_scratch(&base)?;
         let candidate = self.merge_pinned(&base)?;
         self.keep_candidate(&candidate)?;
         self.ticket.candidate = Some(candidate.clone());
-        self.carry_receipt(&base, &candidate)?;
+        if reuse {
+            self.carry_receipt(&base, &candidate)?;
+        }
         self.save()?;
         Ok(())
     }
