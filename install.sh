@@ -12,7 +12,7 @@
 # recommended pinned version.
 set -eu
 
-DEFAULT_VERSION="0.1.3"
+DEFAULT_VERSION="0.1.4"
 VERSION="${WHEELSDOWN_VERSION:-$DEFAULT_VERSION}"
 INSTALL_DIR="${WHEELSDOWN_INSTALL_DIR:-${HOME:?HOME is not set}/.local/bin}"
 BASE_URL="https://github.com/Heeervas/wheelsdown/releases/download/v${VERSION}"

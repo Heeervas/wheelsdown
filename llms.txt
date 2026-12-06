@@ -5,14 +5,14 @@
 ### Key facts for agents
 
 - **Install** (Linux, x86_64 or aarch64, release binary to `~/.local/bin`):
-  `curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/Heeervas/wheelsdown/v0.1.3/install.sh | sh`
-- **Main command:** `wheelsdown land <branch>`. Options: `--check` runs the checks, or reuses a matching passing result, and reports without moving the target; `--keep` lands but keeps the worktree, local branch and remote branch; `--json` prints one JSON object on stdout, with progress on stderr.
+  `curl --proto '=https' --tlsv1.2 -LsSf https://raw.githubusercontent.com/Heeervas/wheelsdown/v0.1.4/install.sh | sh`
+- **Main command:** `wheelsdown land <branch>`. Options: `--check` runs the checks, or reuses a matching passing result, and reports without moving the target; `--hold` (with optional `--hold-timeout <1..=600>`, default 180 s) runs checks and holds the head of the queue until `wheelsdown confirm <id>`, `wheelsdown cancel <id>` or expiry; `--keep` lands but keeps the worktree, local branch and remote branch; `--json` prints one JSON object on stdout, with progress on stderr.
 - **A shell timeout does not stop a land.** The ticket id and a `wheelsdown wait <id>` command are printed to stderr first. Run `wheelsdown wait <id>` to reattach.
 - **Exit codes** (from the README table):
   - `0`: Landed (or, with `--check`, the checks passed).
-  - `1`: Refused: conflict, checks failed, or the local and remote target diverged.
+  - `1`: Refused, cancelled or expired: conflict, checks failed, diverged target, hold cancelled, or hold expired.
   - `2`: Usage, configuration or local error. The output includes a `fix`.
-  - `3`: Pending: either the observer detached and the ticket is queued or running, or the ticket is parked until `resume` and nothing runs. Run the `again` command from the result: `wheelsdown wait <id>` or `wheelsdown resume <id>`.
+  - `3`: Pending: observer detached, ticket parked until `resume`, or ticket holding the slot (`outcome: "holding"`, `again: null`, explicit `confirm`/`cancel`).
   - `4`: Landed locally, delivery not proven (push pending or unconfirmed). Use `wheelsdown resume <id>`.
 - **Checks** come from `wheelsdown.toml` as committed on the target branch, not from the candidate. Without one the land is refused unless `--bootstrap`, which trusts the candidate's own file once, for the first config commit. Checks run the candidate's scripts, tests and build files with your permissions; the environment is restricted, not sandboxed. Land only branches whose code you would run yourself.
 - **Agent skill:** `wheelsdown skill` prints the agent skill.
@@ -36,4 +36,4 @@ Raw Markdown from the `main` branch.
 
 - [Repository](https://github.com/Heeervas/wheelsdown): source code.
 - [Releases](https://github.com/Heeervas/wheelsdown/releases): pinned binaries with `.sha256` checksums and build provenance attestations (from v0.1.1).
-- [Installer](https://raw.githubusercontent.com/Heeervas/wheelsdown/main/install.sh): the `install.sh` script; the README's release one-liner pins its v0.1.3 copy.
+- [Installer](https://raw.githubusercontent.com/Heeervas/wheelsdown/main/install.sh): the `install.sh` script; the README's release one-liner pins its v0.1.4 copy.
