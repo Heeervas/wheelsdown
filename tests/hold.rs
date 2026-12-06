@@ -449,30 +449,13 @@ fn confirm_defers_moved_remote_push_retry_to_resume() {
     fx.script("echo run >> \"$0.runs\"");
     let sha = fx.branch("held", "h.txt", "h\n");
 
-    let held = support::Outcome::from(
-        fx.spawn(
-            &["land", "held", "--hold", "--hold-timeout", "60", "--json"],
-            &[("WHEELSDOWN_TEST_CRASH_AFTER", "advance")],
-        )
-        .wait_with_output()
-        .unwrap(),
-    );
+    let held = fx.run(&["land", "held", "--hold", "--hold-timeout", "60", "--json"]);
     assert_eq!(held.code, 3, "{}", held.stderr);
     let id = held.field("id").to_string();
     assert_eq!(runs(&fx), 1);
 
-    // The live holding worker carries WHEELSDOWN_TEST_CRASH_AFTER=advance, so it crashes right
-    // after `confirm` advances local main; moving `origin/main` before recovery pushes proves
-    // recovery returns exit 4 without starting push-retry checks.
-    let confirmed = fx.run(&["confirm", &id, "--no-wait", "--json"]);
-    assert_eq!(confirmed.code, 3, "{}", confirmed.stderr);
-    fx.wait_until("confirm crashed after advance", || {
-        fx.lock_holders() == 0 && fx.ticket(&id)["phase"] == "advancing"
-    });
-    let landed_local = fx.rev("main");
-    assert!(fx.is_ancestor(&sha, &landed_local));
-
-    // Move origin/main via a separate clone so the push is rejected as non-fast-forward.
+    // Prepare a competing commit in another clone, pushed synchronously by a pre-push hook right
+    // as `confirm` attempts to push (after local advance, before remote update).
     let other = fx.root.join("other-clone");
     fx.git(
         &fx.root,
@@ -486,17 +469,26 @@ fn confirm_defers_moved_remote_push_retry_to_resume() {
     fs::write(other.join("remote.txt"), "moved\n").unwrap();
     fx.git(&other, &["add", "remote.txt"]);
     fx.git(&other, &["commit", "-qm", "remote move"]);
-    fx.git(&other, &["push", "-q", "origin", "main"]);
 
-    let recovered = fx.run(&["wait", &id, "--json"]);
-    assert_eq!(recovered.code, 4, "{}", recovered.stderr);
-    assert_eq!(recovered.field("outcome"), "push_pending");
-    assert_eq!(
-        runs(&fx),
-        1,
-        "confirm recovery must not run push-retry checks"
+    let hook = fx.repo.join(".git/hooks/pre-push");
+    let moved_marker = fx.marker("remote-moved");
+    let hook_body = format!(
+        "#!/bin/sh\nif [ ! -f \"{}\" ]; then\n  touch \"{}\"\n  git -C \"{}\" push -q origin main\nfi\nexit 0\n",
+        moved_marker.display(),
+        moved_marker.display(),
+        other.display()
     );
-    assert_eq!(fx.rev("main"), landed_local, "local landing stays intact");
+    fs::write(&hook, hook_body).unwrap();
+    Command::new("chmod").arg("+x").arg(&hook).status().unwrap();
+
+    let confirmed = fx.run(&["confirm", &id, "--json"]);
+    assert_eq!(confirmed.code, 4, "{}", confirmed.stderr);
+    assert_eq!(confirmed.field("outcome"), "push_pending");
+    assert_eq!(runs(&fx), 1, "confirm must not run push-retry checks");
+    assert!(
+        fx.is_ancestor(&sha, &fx.rev("main")),
+        "local landing stays intact"
+    );
 
     // Explicit `resume` is authorized to merge the remote tip and run fresh checks.
     let resumed = fx.run(&["resume", &id, "--json"]);
@@ -504,6 +496,82 @@ fn confirm_defers_moved_remote_push_retry_to_resume() {
     assert_eq!(resumed.field("outcome"), "landed");
     assert_eq!(runs(&fx), 2);
     assert!(fx.is_ancestor(&sha, &fx.remote_main()));
+}
+
+#[test]
+fn hold_that_parks_before_first_check_still_reserves_queue_after_resume() {
+    let fx = Fixture::new(Some(CHECKED));
+    let updated = format!("{CHECKED}\n[env]\npass = [\"LATE_VAR\"]\n")
+        .replace("{root}", &fx.root.to_string_lossy());
+    fx.script(
+        "echo \"$WHEELSDOWN_TIP\" >> \"$0.runs\"\n\
+         if [ ! -f \"$0.once\" ]; then touch \"$0.once\"; touch \"$0.gate\"; \
+         while [ ! -f \"$0.go\" ]; do sleep 0.05; done; fi",
+    );
+    let held_sha = fx.branch("held", "h.txt", "h\n");
+    let follower_sha = fx.branch("follower", "f.txt", "f\n");
+    fx.branch("gate", "wheelsdown.toml", &updated);
+
+    let gate = fx.spawn(&["land", "gate", "--json"], &[]);
+    fx.wait_for("check.sh.gate");
+
+    // Queue a `--hold` before `gate` adds `LATE_VAR` to main, so it parks before its first check.
+    let admitted = fx.run(&[
+        "land",
+        "held",
+        "--hold",
+        "--hold-timeout",
+        "30",
+        "--no-wait",
+        "--json",
+    ]);
+    assert_eq!(admitted.code, 3, "{}", admitted.stderr);
+    let held_id = admitted.field("id").to_string();
+
+    fx.touch("check.sh.go");
+    assert_eq!(
+        support::Outcome::from(gate.wait_with_output().unwrap()).code,
+        0
+    );
+
+    let parked = fx.run(&["wait", &held_id, "--json"]);
+    assert_eq!(parked.code, 3, "{}", parked.stderr);
+    assert_eq!(parked.field("outcome"), "needs_resume");
+
+    // Resume supplies `LATE_VAR`; the ticket runs checks and enters `holding` with its reservation
+    // intact (blocking followers and supporting confirm).
+    let resumed_hold = support::Outcome::from(
+        fx.wheelsdown(&["resume", &held_id, "--json"])
+            .env("LATE_VAR", "val1234")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(resumed_hold.code, 3, "{}", resumed_hold.stderr);
+    assert_eq!(resumed_hold.field("outcome"), "holding");
+    let main_during_hold = fx.rev("main");
+
+    let follower = support::Outcome::from(
+        fx.wheelsdown(&["land", "follower", "--no-wait", "--json"])
+            .env("LATE_VAR", "val1234")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(follower.code, 3, "{}", follower.stderr);
+    let follower_id = follower.field("id").to_string();
+    assert_eq!(follower.json["blocked_by"]["id"], held_id);
+
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(fx.rev("main"), main_during_hold);
+    assert_eq!(fx.ticket(&follower_id)["state"], "queued");
+
+    let confirmed = fx.run(&["confirm", &held_id, "--json"]);
+    assert_eq!(confirmed.code, 0, "{}", confirmed.stderr);
+    let follower_done = fx.run(&["wait", &follower_id, "--json"]);
+    assert_eq!(follower_done.code, 0, "{}", follower_done.stderr);
+    assert!(fx.is_ancestor(confirmed.field("landed"), follower_done.field("landed")));
+    assert!(fx.is_ancestor(&held_sha, &fx.rev("main")));
+    assert!(fx.is_ancestor(&follower_sha, &fx.rev("main")));
+    assert_eq!(runs_for(&fx, &held_sha), 1);
 }
 
 #[test]

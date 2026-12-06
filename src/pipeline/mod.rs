@@ -377,7 +377,9 @@ impl<'a> Job<'a> {
             }
             Err(Halt::Park(message)) => {
                 ticket.state = State::NeedsResume;
-                ticket.hold_relinquished = true;
+                if ticket.hold_decision.is_some() {
+                    ticket.hold_relinquished = true;
+                }
                 ticket.message = Some(message);
                 ticket.fix = Some(format!("wheelsdown resume {}", ticket.id));
             }
@@ -385,6 +387,7 @@ impl<'a> Job<'a> {
                 let ttl = ticket.hold_ttl.unwrap_or(DEFAULT_HOLD_SECS);
                 let deadline_ms = crate::now_ms().saturating_add(ttl.saturating_mul(1000));
                 ticket.state = State::Holding;
+                ticket.hold_relinquished = false;
                 ticket.outcome = None;
                 ticket.hold_until_ms = Some(deadline_ms);
                 ticket.hold_until = Some(deadline_ms.div_ceil(1000));
