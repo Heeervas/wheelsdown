@@ -165,7 +165,10 @@ pub fn land(args: &LandArgs) -> Result<i32, CliError> {
         policy_review: None,
         hold_ttl,
         hold_until: None,
+        hold_until_ms: None,
         hold_decision: None,
+        hold_relinquished: false,
+        hold_resumed: false,
     };
     let admitted =
         store.with_queue_lock(|| admit(&store, &git, &repo, proposal, &frozen.secret))?;
@@ -210,7 +213,7 @@ pub fn wait(id: &str, args: &ObserveArgs) -> Result<i32, CliError> {
             "run `wheelsdown status` to list tickets",
         )
     })?;
-    let pending = !is_settled(&found, crate::now());
+    let pending = !is_settled(&found, crate::now_ms());
     worker::kick(&repo, &store)?;
     observe(&repo, &store, id, args, pending, None)
 }
@@ -245,6 +248,7 @@ fn decide_hold(id: &str, requested: HoldDecision, args: &ObserveArgs) -> Result<
             }
         };
         let now = crate::now();
+        let now_ms = crate::now_ms();
         match (ticket.state, ticket.hold_decision) {
             (_, Some(existing)) if existing == requested => {
                 if ticket.is_terminal() || ticket.state == State::NeedsResume {
@@ -267,7 +271,7 @@ fn decide_hold(id: &str, requested: HoldDecision, args: &ObserveArgs) -> Result<
                 )))
             }
             (State::Holding, None) => {
-                let winner = if now >= ticket.hold_until.unwrap_or(0) {
+                let winner = if ticket.is_hold_expired(now_ms) {
                     HoldDecision::Expired
                 } else {
                     requested
@@ -411,6 +415,10 @@ fn prepare_requeue(store: &Store, id: &str, again: Again) -> anyhow::Result<Opti
     if again == Again::Cleanup {
         ticket.keep = false;
     }
+    if again == Again::Resume && ticket.hold_decision.is_some() {
+        ticket.hold_relinquished = true;
+        ticket.hold_resumed = true;
+    }
     // The resumer's environment supplies values that were never persisted.
     let frozen = envs::freeze(&ticket.all_pass_names());
     ticket.sidecar = frozen.secret.keys().cloned().collect();
@@ -483,26 +491,17 @@ fn admit(
     secret: &std::collections::BTreeMap<String, String>,
 ) -> anyhow::Result<Admitted> {
     let tickets = store.list()?;
-    let now = crate::now();
+    let now_ms = crate::now_ms();
     let active_hold = tickets
         .iter()
         .find(|existing| {
             existing.state == State::Holding
                 && existing.hold_decision.is_none()
-                && !existing.is_hold_expired(now)
+                && !existing.is_hold_expired(now_ms)
         })
         .cloned();
-    if let Some(existing) = tickets
-        .iter()
-        .find(|existing| !existing.is_terminal() && existing.same_intent(&ticket))
-    {
-        let blocked = active_hold.filter(|holder| holder.id != existing.id);
-        return Ok(Admitted::Accepted {
-            ticket: Box::new(existing.clone()),
-            attached: true,
-            active_hold: blocked.map(Box::new),
-        });
-    }
+    // Check same-branch/SHA hold conflict BEFORE deduplication so a plain `land` cannot
+    // reattach to an ordinary ticket that was queued before the hold became active.
     if ticket.hold_ttl.is_none()
         && let Some(holder) = &active_hold
         && holder.branch == ticket.branch
@@ -521,6 +520,17 @@ fn admit(
                 holder.id, holder.id
             ),
         )));
+    }
+    if let Some(existing) = tickets
+        .iter()
+        .find(|existing| !existing.is_terminal() && existing.same_intent(&ticket))
+    {
+        let blocked = active_hold.filter(|holder| holder.id != existing.id);
+        return Ok(Admitted::Accepted {
+            ticket: Box::new(existing.clone()),
+            attached: true,
+            active_hold: blocked.map(Box::new),
+        });
     }
     ticket.seq = tickets.last().map_or(1, |last| last.seq + 1);
     ticket.id = new_id(&ticket, |id| tickets.iter().any(|other| other.id == id));
@@ -559,12 +569,12 @@ fn new_id(ticket: &Ticket, taken: impl Fn(&str) -> bool) -> String {
     }
 }
 
-fn is_settled(ticket: &Ticket, now: u64) -> bool {
+fn is_settled(ticket: &Ticket, now_ms: u64) -> bool {
     ticket.is_terminal()
         || ticket.state == State::NeedsResume
         || (ticket.state == State::Holding
             && ticket.hold_decision.is_none()
-            && !ticket.is_hold_expired(now))
+            && !ticket.is_hold_expired(now_ms))
 }
 
 /// Follows a ticket until it is terminal, parked or holding, or the observer is told to detach.
@@ -585,8 +595,8 @@ fn observe(
     let mut last_kick = Instant::now();
     loop {
         let ticket = store.find(id)?;
-        let now = crate::now();
-        let settled = is_settled(&ticket, now);
+        let now_ms = crate::now_ms();
+        let settled = is_settled(&ticket, now_ms);
         let detached = args.no_wait || limit.is_some_and(|limit| started.elapsed() >= limit);
         // Announced also from the final snapshot, so a quick last step is not lost between
         // polls; a ticket that was already settled when we attached gets only its result.
@@ -609,14 +619,22 @@ fn observe(
                 last_reused = ticket.reused_candidate.clone();
             }
         }
+        let blocked_by = if !settled && ticket.state == State::Queued {
+            store
+                .active_hold()?
+                .filter(|holder| holder.id != ticket.id && !holder.is_hold_expired(now_ms))
+        } else {
+            None
+        };
+        if let Some(holder) = &blocked_by {
+            if last_blocked_by.as_deref() != Some(holder.id.as_str()) {
+                eprintln!("wheelsdown: {id}: {}", report::hold_wait_notice(holder));
+                last_blocked_by = Some(holder.id.clone());
+            }
+        } else if !settled && ticket.state == State::Queued {
+            last_blocked_by = None;
+        }
         if settled || detached {
-            let blocked_by = if !settled && ticket.state == State::Queued {
-                store
-                    .active_hold()?
-                    .filter(|holder| holder.id != ticket.id && !holder.is_hold_expired(now))
-            } else {
-                None
-            };
             return Ok(report::print_ticket_with_hold(
                 &ticket,
                 blocked_by.as_ref(),
@@ -626,19 +644,6 @@ fn observe(
         if last_phase != Some(ticket.phase) {
             eprintln!("wheelsdown: {id}: {}", ticket.phase.name());
             last_phase = Some(ticket.phase);
-        }
-        if ticket.state == State::Queued {
-            if let Some(holder) = store
-                .active_hold()?
-                .filter(|holder| holder.id != ticket.id && !holder.is_hold_expired(now))
-            {
-                if last_blocked_by.as_deref() != Some(holder.id.as_str()) {
-                    eprintln!("wheelsdown: {id}: {}", report::hold_wait_notice(&holder));
-                    last_blocked_by = Some(holder.id);
-                }
-            } else {
-                last_blocked_by = None;
-            }
         }
         if last_kick.elapsed() >= REKICK {
             worker::kick(repo, store)?;

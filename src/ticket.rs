@@ -213,12 +213,24 @@ pub struct Ticket {
     /// Requested hold duration in seconds (`--hold`). `None` for ordinary submissions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold_ttl: Option<u64>,
-    /// Epoch timestamp when an active hold expires (set upon entering `State::Holding`).
+    /// Epoch timestamp (seconds, rounded up) when an active hold expires (set upon entering
+    /// `State::Holding`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold_until: Option<u64>,
+    /// Subsecond epoch deadline in milliseconds for hold expiry checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_until_ms: Option<u64>,
     /// The single atomic winner of `confirm`, `cancel` or expiry for a `--hold` ticket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold_decision: Option<HoldDecision>,
+    /// Set when a confirmed hold parks (or is resumed), relinquishing queue priority so it
+    /// cannot overtake a newer active hold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold_relinquished: bool,
+    /// Set by an explicit `wheelsdown resume <id>` on a confirmed hold, authorizing fresh
+    /// push-retry checks after any stopped service has been restarted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold_resumed: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -267,25 +279,35 @@ impl Ticket {
     }
 
     /// Active hold reservation: stays ahead of ordinary queued or resumed tickets until the
-    /// hold settles (cancelled, expired, or landed locally after confirmation).
+    /// hold settles (cancelled, expired, relinquished by parking, or landed locally).
     pub fn has_reservation(&self) -> bool {
-        matches!(self.state, State::Holding | State::Queued | State::Running)
+        !self.hold_relinquished
+            && matches!(self.state, State::Holding | State::Queued | State::Running)
             && (self.state == State::Holding
                 || (self.hold_decision.is_some() && self.phase < Phase::LandedLocal))
     }
 
-    pub fn hold_remaining_secs(&self, now: u64) -> Option<u64> {
+    pub fn hold_deadline_ms(&self) -> u64 {
+        self.hold_until_ms
+            .unwrap_or_else(|| self.hold_until.unwrap_or(0).saturating_mul(1000))
+    }
+
+    pub fn hold_remaining_secs(&self, now_ms: u64) -> Option<u64> {
         if self.state == State::Holding && self.hold_decision.is_none() {
-            Some(self.hold_until.unwrap_or(0).saturating_sub(now))
+            Some(
+                self.hold_deadline_ms()
+                    .saturating_sub(now_ms)
+                    .div_ceil(1000),
+            )
         } else {
             None
         }
     }
 
-    pub fn is_hold_expired(&self, now: u64) -> bool {
+    pub fn is_hold_expired(&self, now_ms: u64) -> bool {
         self.state == State::Holding
             && self.hold_decision.is_none()
-            && now >= self.hold_until.unwrap_or(0)
+            && now_ms >= self.hold_deadline_ms()
     }
 
     pub fn file_name(&self) -> String {

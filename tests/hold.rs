@@ -15,6 +15,14 @@ fn runs(fx: &Fixture) -> usize {
         .count()
 }
 
+fn runs_for(fx: &Fixture, tip: &str) -> usize {
+    fs::read_to_string(fx.marker("check.sh.runs"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| *line == tip)
+        .count()
+}
+
 fn commit_on_main(fx: &Fixture, file: &str, content: &str) {
     if let Some(parent) = fx.repo.join(file).parent() {
         fs::create_dir_all(parent).unwrap();
@@ -27,7 +35,7 @@ fn commit_on_main(fx: &Fixture, file: &str, content: &str) {
 #[test]
 fn hold_confirm_lands_early_and_notifies_blocked_followers() {
     let fx = Fixture::new(Some(CHECKED));
-    fx.script("echo run >> \"$0.runs\"");
+    fx.script("echo \"$WHEELSDOWN_TIP\" >> \"$0.runs\"");
     let before = fx.rev("main");
     let first_sha = fx.branch("first", "a.txt", "a\n");
     let second_sha = fx.branch("second", "b.txt", "b\n");
@@ -78,7 +86,8 @@ fn hold_confirm_lands_early_and_notifies_blocked_followers() {
     assert_eq!(attached.field("id"), id);
     assert_eq!(attached.json["hold_until"].as_u64().unwrap(), until);
 
-    // A follower sees the hold notification on stderr and in JSON (even with --no-wait).
+    // A follower sees the hold notification on stderr and in JSON (even with --no-wait), and
+    // detached `wait --no-wait` prints the stderr hold notice too.
     let follower = fx.run(&["land", "second", "--no-wait", "--json"]);
     assert_eq!(follower.code, 3, "{}", follower.stderr);
     let second_id = follower.field("id").to_string();
@@ -91,6 +100,15 @@ fn hold_confirm_lands_early_and_notifies_blocked_followers() {
     );
     assert_eq!(follower.json["blocked_by"]["id"], id);
     assert_eq!(follower.json["blocked_by"]["branch"], "first");
+
+    let waited = fx.run(&["wait", &second_id, "--no-wait", "--json"]);
+    assert_eq!(waited.code, 3, "{}", waited.stderr);
+    assert!(
+        waited.stderr.contains(&format!("waiting for hold on {id}")),
+        "{}",
+        waited.stderr
+    );
+    assert_eq!(waited.json["blocked_by"]["id"], id);
 
     let status = fx.run(&["status", "--json"]);
     assert_eq!(status.code, 0);
@@ -111,7 +129,7 @@ fn hold_confirm_lands_early_and_notifies_blocked_followers() {
     assert_eq!(confirmed.field("outcome"), "landed");
     assert_eq!(confirmed.json["checks_reused"], true);
     assert!(start.elapsed() < Duration::from_secs(15), "must land early");
-    assert_eq!(runs(&fx), 1, "confirm reused the receipt");
+    assert_eq!(runs_for(&fx, &first_sha), 1, "confirm reused the receipt");
 
     let second_done = fx.run(&["wait", &second_id, "--json"]);
     assert_eq!(second_done.code, 0, "{}", second_done.stderr);
@@ -119,7 +137,8 @@ fn hold_confirm_lands_early_and_notifies_blocked_followers() {
     assert!(fx.is_ancestor(&first_sha, &fx.rev("main")));
     assert!(fx.is_ancestor(&second_sha, &fx.rev("main")));
     assert!(fx.is_ancestor(confirmed.field("landed"), second_done.field("landed")));
-    assert_eq!(runs(&fx), 2);
+    assert_eq!(runs_for(&fx, &first_sha), 1);
+    assert_eq!(runs_for(&fx, &second_sha), 1);
 
     // Repeated confirm is idempotent.
     let again = fx.run(&["confirm", &id, "--json"]);
@@ -422,4 +441,180 @@ fn hold_recovers_after_worker_kill() {
     assert_eq!(confirmed.field("outcome"), "landed");
     assert!(fx.is_ancestor(&sha, &fx.rev("main")));
     assert_eq!(runs(&fx), 1);
+}
+
+#[test]
+fn confirm_defers_moved_remote_push_retry_to_resume() {
+    let fx = Fixture::new(Some(CHECKED));
+    fx.script("echo run >> \"$0.runs\"");
+    let sha = fx.branch("held", "h.txt", "h\n");
+
+    let held = support::Outcome::from(
+        fx.spawn(
+            &["land", "held", "--hold", "--hold-timeout", "60", "--json"],
+            &[("WHEELSDOWN_TEST_CRASH_AFTER", "advance")],
+        )
+        .wait_with_output()
+        .unwrap(),
+    );
+    assert_eq!(held.code, 3, "{}", held.stderr);
+    let id = held.field("id").to_string();
+    assert_eq!(runs(&fx), 1);
+
+    // The live holding worker carries WHEELSDOWN_TEST_CRASH_AFTER=advance, so it crashes right
+    // after `confirm` advances local main; moving `origin/main` before recovery pushes proves
+    // recovery returns exit 4 without starting push-retry checks.
+    let confirmed = fx.run(&["confirm", &id, "--no-wait", "--json"]);
+    assert_eq!(confirmed.code, 3, "{}", confirmed.stderr);
+    fx.wait_until("confirm crashed after advance", || {
+        fx.lock_holders() == 0 && fx.ticket(&id)["phase"] == "advancing"
+    });
+    let landed_local = fx.rev("main");
+    assert!(fx.is_ancestor(&sha, &landed_local));
+
+    // Move origin/main via a separate clone so the push is rejected as non-fast-forward.
+    let other = fx.root.join("other-clone");
+    fx.git(
+        &fx.root,
+        &[
+            "clone",
+            "-q",
+            fx.remote.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    fs::write(other.join("remote.txt"), "moved\n").unwrap();
+    fx.git(&other, &["add", "remote.txt"]);
+    fx.git(&other, &["commit", "-qm", "remote move"]);
+    fx.git(&other, &["push", "-q", "origin", "main"]);
+
+    let recovered = fx.run(&["wait", &id, "--json"]);
+    assert_eq!(recovered.code, 4, "{}", recovered.stderr);
+    assert_eq!(recovered.field("outcome"), "push_pending");
+    assert_eq!(
+        runs(&fx),
+        1,
+        "confirm recovery must not run push-retry checks"
+    );
+    assert_eq!(fx.rev("main"), landed_local, "local landing stays intact");
+
+    // Explicit `resume` is authorized to merge the remote tip and run fresh checks.
+    let resumed = fx.run(&["resume", &id, "--json"]);
+    assert_eq!(resumed.code, 0, "{}", resumed.stderr);
+    assert_eq!(resumed.field("outcome"), "landed");
+    assert_eq!(runs(&fx), 2);
+    assert!(fx.is_ancestor(&sha, &fx.remote_main()));
+}
+
+#[test]
+fn parked_confirmed_hold_cannot_overtake_newer_active_hold_after_worker_death() {
+    let config = format!("{CHECKED}\n[env]\npass = [\"HOLD_SECRET\"]\n");
+    let fx = Fixture::new(Some(&config));
+    fx.script("echo run >> \"$0.runs\"");
+    let a_sha = fx.branch("a", "a.txt", "a\n");
+    let b_sha = fx.branch("b", "b.txt", "b\n");
+
+    // Ticket A enters hold, loses its sidecar, and parks in `needs_resume` on `confirm`.
+    let held_a = support::Outcome::from(
+        fx.wheelsdown(&["land", "a", "--hold", "--hold-timeout", "60", "--json"])
+            .env("HOLD_SECRET", "s3cr3t-value")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(held_a.code, 3, "{}", held_a.stderr);
+    let a_id = held_a.field("id").to_string();
+    fs::remove_file(fx.repo.join(format!(".git/wheelsdown/tickets/{a_id}.env"))).unwrap();
+
+    let parked_a = fx.run(&["confirm", &a_id, "--json"]);
+    assert_eq!(parked_a.code, 3, "{}", parked_a.stderr);
+    assert_eq!(parked_a.field("outcome"), "needs_resume");
+
+    // Ticket B enters hold; then B's worker dies.
+    let held_b = support::Outcome::from(
+        fx.wheelsdown(&["land", "b", "--hold", "--hold-timeout", "60", "--json"])
+            .env("HOLD_SECRET", "s3cr3t-value")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(held_b.code, 3, "{}", held_b.stderr);
+    let b_id = held_b.field("id").to_string();
+    let b_pid = held_b.json["worker_pid"].as_u64().unwrap().to_string();
+    let main_during_b = fx.rev("main");
+
+    Command::new("kill")
+        .args(["-KILL", &b_pid])
+        .status()
+        .unwrap();
+    fx.wait_until("B worker dead", || fx.lock_holders() == 0);
+
+    // Resuming older confirmed ticket A kicks a fresh worker; A must NOT overtake B's hold.
+    let resumed_a = support::Outcome::from(
+        fx.wheelsdown(&["resume", &a_id, "--no-wait", "--json"])
+            .env("HOLD_SECRET", "s3cr3t-value")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(resumed_a.code, 3, "{}", resumed_a.stderr);
+    assert!(
+        resumed_a
+            .stderr
+            .contains(&format!("waiting for hold on {b_id}")),
+        "{}",
+        resumed_a.stderr
+    );
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(
+        fx.rev("main"),
+        main_during_b,
+        "A must not move target during B hold"
+    );
+    assert_eq!(fx.ticket(&a_id)["state"], "queued");
+
+    // Confirming B lands B first, then A drains cleanly after B.
+    let landed_b = fx.run(&["confirm", &b_id, "--json"]);
+    assert_eq!(landed_b.code, 0, "{}", landed_b.stderr);
+    let landed_a = fx.run(&["wait", &a_id, "--json"]);
+    assert_eq!(landed_a.code, 0, "{}", landed_a.stderr);
+    assert!(fx.is_ancestor(landed_b.field("landed"), landed_a.field("landed")));
+    assert!(fx.is_ancestor(&b_sha, &fx.rev("main")));
+    assert!(fx.is_ancestor(&a_sha, &fx.rev("main")));
+}
+
+#[test]
+fn plain_land_refuses_active_hold_even_if_queued_earlier_on_same_sha() {
+    let fx = Fixture::new(Some(CHECKED));
+    fx.script(
+        "if [ ! -f \"$0.once\" ]; then touch \"$0.once\"; touch \"$0.started\"; \
+         while [ ! -f \"$0.go\" ]; do sleep 0.05; done; fi",
+    );
+    fx.branch("same", "s.txt", "s\n");
+
+    let hold_child = fx.spawn(
+        &["land", "same", "--hold", "--hold-timeout", "60", "--json"],
+        &[],
+    );
+    fx.wait_for("check.sh.started");
+
+    // Queue a plain land for the same branch & SHA while the hold is still checking.
+    let early_plain = fx.run(&["land", "same", "--no-wait", "--json"]);
+    assert_eq!(early_plain.code, 3, "{}", early_plain.stderr);
+
+    fx.touch("check.sh.go");
+    let held = support::Outcome::from(hold_child.wait_with_output().unwrap());
+    assert_eq!(held.code, 3, "{}", held.stderr);
+    let hold_id = held.field("id").to_string();
+    assert_eq!(held.field("outcome"), "holding");
+
+    // A second plain land now MUST refuse naming the active holder (not attach to early_plain).
+    let second_plain = fx.run(&["land", "same", "--json"]);
+    assert_eq!(second_plain.code, 2, "{}", second_plain.stderr);
+    assert!(second_plain.field("error").contains(&hold_id));
+    assert!(
+        second_plain
+            .field("fix")
+            .contains(&format!("wheelsdown confirm {hold_id}"))
+    );
+
+    assert_eq!(fx.run(&["cancel", &hold_id, "--json"]).code, 1);
+    assert_eq!(fx.run(&["wait", early_plain.field("id"), "--json"]).code, 0);
 }

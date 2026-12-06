@@ -15,7 +15,7 @@ pub fn status(as_json: bool, limit: usize) -> Result<i32, CliError> {
     let (done, open): (Vec<_>, Vec<_>) = tickets.iter().partition(|ticket| ticket.is_terminal());
     let recent: Vec<_> = done.iter().rev().take(limit).collect();
     let holders = store.lock_holders();
-    let now = crate::now();
+    let now_ms = crate::now_ms();
     let active_hold = open
         .iter()
         .copied()
@@ -35,7 +35,7 @@ pub fn status(as_json: bool, limit: usize) -> Result<i32, CliError> {
             .collect();
         let object = json!({
             "queue": queue,
-            "hold": active_hold.map(|holder| report::hold_summary_json(holder, now)),
+            "hold": active_hold.map(|holder| report::hold_summary_json(holder, now_ms)),
             "lock_holders": holders,
             "recent": recent.iter().map(|ticket| report::ticket_json(ticket)).collect::<Vec<_>>(),
         });
@@ -50,13 +50,13 @@ pub fn status(as_json: bool, limit: usize) -> Result<i32, CliError> {
         println!("run lock: held by pid {}", pids.join(", "));
     }
     if let Some(holder) = active_hold {
-        if holder.is_hold_expired(now) {
+        if holder.is_hold_expired(now_ms) {
             println!(
                 "hold: {} ({}, expired; waiting for worker)",
                 holder.id, holder.branch
             );
         } else {
-            let remaining = holder.hold_remaining_secs(now).unwrap_or(0);
+            let remaining = holder.hold_remaining_secs(now_ms).unwrap_or(0);
             println!(
                 "hold: {} ({}, {remaining}s left; `wheelsdown confirm {}` or `wheelsdown cancel {}`)",
                 holder.id, holder.branch, holder.id, holder.id
@@ -70,12 +70,12 @@ pub fn status(as_json: bool, limit: usize) -> Result<i32, CliError> {
     }
     for ticket in &open {
         let state = if ticket.state == State::Holding && ticket.hold_decision.is_none() {
-            if ticket.is_hold_expired(now) {
+            if ticket.is_hold_expired(now_ms) {
                 "holding (exp)".to_string()
             } else {
                 format!(
                     "holding ({}s)",
-                    ticket.hold_remaining_secs(now).unwrap_or(0)
+                    ticket.hold_remaining_secs(now_ms).unwrap_or(0)
                 )
             }
         } else {

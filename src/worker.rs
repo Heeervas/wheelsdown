@@ -111,18 +111,17 @@ fn drain(store: &Store, repo: &Repo) -> Result<()> {
 /// queue lock so CLI commands never contend with the wait.
 fn wait_for_hold(store: &Store, id: &str) -> Result<()> {
     loop {
-        let remaining = store.with_queue_lock(|| {
+        let remaining_ms = store.with_queue_lock(|| {
             let ticket = store.find(id)?;
             if ticket.state != State::Holding || ticket.hold_decision.is_some() {
                 return Ok(0);
             }
-            Ok(ticket.hold_until.unwrap_or(0).saturating_sub(crate::now()))
+            Ok(ticket.hold_deadline_ms().saturating_sub(crate::now_ms()))
         })?;
-        if remaining == 0 {
+        if remaining_ms == 0 {
             return Ok(());
         }
-        let sleep_ms = remaining.saturating_mul(1000).min(250);
-        std::thread::sleep(Duration::from_millis(sleep_ms));
+        std::thread::sleep(Duration::from_millis(remaining_ms.min(250)));
     }
 }
 
@@ -150,10 +149,15 @@ fn claim_next(store: &Store) -> Result<Next> {
                 },
             );
         }
-        if let Some(mut ticket) = tickets.iter().find(|t| t.has_reservation()).cloned() {
+        if let Some(mut ticket) = tickets
+            .iter()
+            .find(|t| t.state == State::Holding && t.has_reservation())
+            .or_else(|| tickets.iter().find(|t| t.has_reservation()))
+            .cloned()
+        {
             match (ticket.state, ticket.hold_decision) {
                 (State::Holding, None) => {
-                    if ticket.is_hold_expired(crate::now()) {
+                    if ticket.is_hold_expired(crate::now_ms()) {
                         ticket.hold_decision = Some(HoldDecision::Expired);
                         ticket.state = State::Running;
                         ticket.worker_pid = Some(std::process::id());

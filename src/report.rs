@@ -106,17 +106,17 @@ fn cancel_command(ticket: &Ticket) -> Option<String> {
     }
 }
 
-pub fn hold_summary_json(holder: &Ticket, now: u64) -> Value {
+pub fn hold_summary_json(holder: &Ticket, now_ms: u64) -> Value {
     json!({
         "id": holder.id,
         "branch": holder.branch,
         "hold_until": holder.hold_until,
-        "remaining_secs": holder.hold_remaining_secs(now).unwrap_or(0),
+        "remaining_secs": holder.hold_remaining_secs(now_ms).unwrap_or(0),
     })
 }
 
 pub fn hold_wait_notice(holder: &Ticket) -> String {
-    let remaining = holder.hold_remaining_secs(crate::now()).unwrap_or(0);
+    let remaining = holder.hold_remaining_secs(crate::now_ms()).unwrap_or(0);
     format!(
         "waiting for hold on {} (`{}`, up to {remaining}s left; wait for it to confirm, cancel or expire)",
         holder.id, holder.branch
@@ -128,7 +128,7 @@ pub fn ticket_json(ticket: &Ticket) -> Value {
 }
 
 pub fn ticket_json_with_hold(ticket: &Ticket, blocked_by: Option<&Ticket>) -> Value {
-    let now = crate::now();
+    let now_ms = crate::now_ms();
     json!({
         "id": ticket.id,
         "mode": ticket.mode,
@@ -158,11 +158,11 @@ pub fn ticket_json_with_hold(ticket: &Ticket, blocked_by: Option<&Ticket>) -> Va
         "again": again(ticket),
         "hold_ttl": ticket.hold_ttl,
         "hold_until": ticket.hold_until,
-        "hold_remaining_secs": ticket.hold_remaining_secs(now),
+        "hold_remaining_secs": ticket.hold_remaining_secs(now_ms),
         "hold_decision": ticket.hold_decision,
         "confirm": confirm_command(ticket),
         "cancel": cancel_command(ticket),
-        "blocked_by": blocked_by.map(|holder| hold_summary_json(holder, now)),
+        "blocked_by": blocked_by.map(|holder| hold_summary_json(holder, now_ms)),
     })
 }
 
@@ -183,7 +183,7 @@ pub fn print_ticket_with_hold(ticket: &Ticket, blocked_by: Option<&Ticket>, as_j
 fn ticket_text(ticket: &Ticket, blocked_by: Option<&Ticket>) -> String {
     let mut text = String::new();
     let id = &ticket.id;
-    let now = crate::now();
+    let now_ms = crate::now_ms();
     let message = ticket.message.clone().unwrap_or_default();
     match outcome_name(ticket) {
         "pending" => text.push_str(&format!(
@@ -191,7 +191,7 @@ fn ticket_text(ticket: &Ticket, blocked_by: Option<&Ticket>) -> String {
             ticket.phase.name()
         )),
         "holding" => {
-            let remaining = ticket.hold_remaining_secs(now).unwrap_or(0);
+            let remaining = ticket.hold_remaining_secs(now_ms).unwrap_or(0);
             let detail = if remaining == 0 {
                 "hold expired; waiting for worker".to_string()
             } else {
@@ -211,7 +211,7 @@ fn ticket_text(ticket: &Ticket, blocked_by: Option<&Ticket>) -> String {
     if outcome_name(ticket) == "pending"
         && let Some(holder) = blocked_by
     {
-        let remaining = holder.hold_remaining_secs(now).unwrap_or(0);
+        let remaining = holder.hold_remaining_secs(now_ms).unwrap_or(0);
         text.push_str(&format!(
             "waiting: queue held by {} (`{}`, up to {remaining}s left)\n",
             holder.id, holder.branch

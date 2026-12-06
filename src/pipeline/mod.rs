@@ -195,13 +195,14 @@ impl<'a> Job<'a> {
 
     fn run(&mut self) -> Step<()> {
         let confirmed_hold = self.ticket.hold_decision == Some(HoldDecision::Confirmed);
+        let fast_confirm = confirmed_hold && !self.ticket.hold_resumed;
         let wants_hold = self.ticket.hold_ttl.is_some() && !confirmed_hold;
         let mut attempt = 0;
         loop {
             attempt += 1;
             self.ticket.attempts = attempt;
             self.integrate()?;
-            if confirmed_hold {
+            if fast_confirm {
                 if self.ticket.checks_reused_from.is_none() {
                     return Err(refused(
                         "cannot confirm hold without rerunning checks: the target or check inputs changed since the hold started",
@@ -376,15 +377,17 @@ impl<'a> Job<'a> {
             }
             Err(Halt::Park(message)) => {
                 ticket.state = State::NeedsResume;
+                ticket.hold_relinquished = true;
                 ticket.message = Some(message);
                 ticket.fix = Some(format!("wheelsdown resume {}", ticket.id));
             }
             Err(Halt::Hold) => {
                 let ttl = ticket.hold_ttl.unwrap_or(DEFAULT_HOLD_SECS);
-                let now = crate::now();
+                let deadline_ms = crate::now_ms().saturating_add(ttl.saturating_mul(1000));
                 ticket.state = State::Holding;
                 ticket.outcome = None;
-                ticket.hold_until = Some(now.saturating_add(ttl));
+                ticket.hold_until_ms = Some(deadline_ms);
+                ticket.hold_until = Some(deadline_ms.div_ceil(1000));
                 ticket.message = Some(format!(
                     "checks passed on candidate {}; holding the queue for {ttl}s",
                     short(ticket.candidate.as_deref().unwrap_or_default())

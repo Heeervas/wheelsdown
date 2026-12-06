@@ -34,6 +34,14 @@ impl Job<'_> {
             return Err(pending(push_message(&pushed)));
         }
         let tip = remote_tip.unwrap_or_default();
+        if self.ticket.hold_decision == Some(HoldDecision::Confirmed) && !self.ticket.hold_resumed {
+            return Err(pending(format!(
+                "{remote}/{} moved to {} during confirmed hold delivery; skipping push-retry checks so a stopped service is not delayed. Restart any stopped service, then run `wheelsdown resume {}`",
+                self.ticket.target,
+                short(&tip),
+                self.ticket.id
+            )));
+        }
         self.log(&format!(
             "{remote}/{} moved to {}; merging it once",
             self.ticket.target,
