@@ -5,6 +5,7 @@ Details behind the [README](../README.md). The README keeps every guarantee and 
 ## Contents
 
 - [Pipeline and recovery](#pipeline-and-recovery)
+- [Held landings (`--hold`)](#held-landings---hold)
 - [Checks and their environment](#checks-and-their-environment)
 - [Receipts: keying and reuse](#receipts-keying-and-reuse)
 - [Target move and push](#target-move-and-push)
@@ -24,7 +25,19 @@ Recovery trusts Git, not journal labels: if the target already contains the cand
 
 Git runs with terminal prompts disabled; only fetch, push and ls-remote have network timeouts. A helper that keeps their output open is abandoned after a short drain (2 s), so a stuck fetch cannot hold the queue.
 
-Running the same `land` again (same branch, commit, target, remote, mode, `--keep`, note and `--bootstrap`) attaches to the pending ticket instead of queueing a duplicate.
+Running the same `land` again (same branch, commit, target, remote, mode, `--keep`, note, `--bootstrap` and `--hold` timeout) attaches to the pending ticket instead of queueing a duplicate.
+
+## Held landings (`--hold`)
+
+`wheelsdown land <branch> --hold` (optional `--hold-timeout <1..=600>`, default 180 s) reserves the head of the queue after checks pass so a short confirmation window (such as stopping a live service and taking a backup) cannot be overtaken by another landing or check.
+
+- **Two-phase admission safety:** hold tickets are written with ticket schema version 2 (ordinary tickets stay version 1) so older wheelsdown binaries fail closed instead of advancing an unconfirmed hold. Once a store contains a v2 ticket, older binaries cannot read that store.
+- **Reusable receipt required:** a flaky pass or unobservable inputs produce no reusable receipt; `--hold` refuses before holding rather than letting `confirm` fail later.
+- **Reservation priority:** while holding, and after `confirm` until the local advance finishes, the ticket stays ahead of ordinary queued tickets and older `resume`/`cleanup` tickets.
+- **Single atomic decision:** `confirm`, `cancel` and timeout expiry are decided once under `queue.lock`. A `confirm` accepted before the deadline stays accepted; `cancel` and expiry release private refs and the sidecar (even if the sidecar is already missing), never touch user branches, and keep the passing receipt.
+- **Receipt-gated confirm:** `confirm <id>` re-runs `integrate()` and validates the exact or carried (`[receipts] irrelevant_paths`) receipt before moving the target. On a receipt miss it refuses without starting a fresh check run so a stopped service is not left down for minutes.
+- **No automatic confirmation:** a holding result exits `3` with `outcome: "holding"`, `again: null`, and explicit `confirm` and `cancel` commands. Waiting submissions print a notice on stderr and include `blocked_by` in JSON.
+- **Bounded worker wait:** the detached worker holds `run.lock` while waiting for confirmation or expiry (sleeping outside `queue.lock`) so an abandoned hold expires and cleans up on its own. If the worker is killed, the next `confirm`, `cancel`, `wait` or `land` recovers from the ticket file.
 
 ## Checks and their environment
 

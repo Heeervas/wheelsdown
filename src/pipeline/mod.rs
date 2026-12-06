@@ -7,7 +7,9 @@ use crate::proc::Finished;
 use crate::repo::Repo;
 use crate::scratch;
 use crate::store::Store;
-use crate::ticket::{CleanupReport, Failure, Mode, Outcome, Phase, State, Ticket};
+use crate::ticket::{
+    CleanupReport, DEFAULT_HOLD_SECS, Failure, HoldDecision, Mode, Outcome, Phase, State, Ticket,
+};
 use anyhow::Result;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -42,6 +44,8 @@ pub enum Halt {
     },
     /// Parked until `wheelsdown resume <id>`; the queue moves on.
     Park(String),
+    /// Checks passed on a `--hold` ticket; pause at the head of the queue until confirm/cancel/expiry.
+    Hold,
     /// Exit 4 once the target has moved locally: delivery not proven.
     PushPending { message: String, unconfirmed: bool },
 }
@@ -94,8 +98,14 @@ pub struct Job<'a> {
     uninspectable: Vec<u32>,
 }
 
-/// Runs a claimed ticket to a terminal (or parked) record.
+/// Runs a claimed ticket to a terminal, parked or holding record.
 pub fn process(store: &Store, repo: &Repo, ticket: Ticket) -> Result<()> {
+    if matches!(
+        ticket.hold_decision,
+        Some(HoldDecision::Cancelled | HoldDecision::Expired)
+    ) {
+        return finalize_hold(store, repo, ticket);
+    }
     let secret = match store.read_sidecar(&ticket.id)? {
         Some(values) => values,
         None if ticket.sidecar.is_empty() => BTreeMap::new(),
@@ -115,6 +125,46 @@ pub fn process(store: &Store, repo: &Repo, ticket: Ticket) -> Result<()> {
         job.recover()
     };
     job.finish(result)
+}
+
+/// Finalizes a cancelled or expired hold without needing the secret sidecar, touching user
+/// branches, or deleting passing receipts.
+pub fn finalize_hold(store: &Store, repo: &Repo, ticket: Ticket) -> Result<()> {
+    let mut job = Job::new(store, repo, ticket, BTreeMap::new());
+    let (outcome, message, fix) = match job.ticket.hold_decision {
+        Some(HoldDecision::Cancelled) => (
+            Outcome::Cancelled,
+            "hold cancelled; queue released (passing receipt kept)".to_string(),
+            format!("run `wheelsdown land {}` when ready", job.ticket.branch),
+        ),
+        _ => (
+            Outcome::Expired,
+            "hold expired; queue released (passing receipt kept)".to_string(),
+            format!(
+                "run `wheelsdown land {} --hold` for a fresh hold, or `wheelsdown land {}`",
+                job.ticket.branch, job.ticket.branch
+            ),
+        ),
+    };
+    job.ticket.state = State::Done;
+    job.ticket.outcome = Some(outcome);
+    job.ticket.message = Some(message);
+    job.ticket.fix = Some(fix);
+    job.log(&format!(
+        "{outcome:?}: {}",
+        job.ticket.message.clone().unwrap_or_default()
+    ));
+    job.release_refs();
+    job.redact_record();
+    job.ticket.updated_at = crate::now();
+    let ticket = &job.ticket;
+    store.with_queue_lock(|| {
+        store.save(ticket)?;
+        store.clear_hold_pointer(Some(&ticket.id));
+        store.remove_sidecar(&ticket.id);
+        Ok(())
+    })?;
+    Ok(())
 }
 
 impl<'a> Job<'a> {
@@ -144,18 +194,53 @@ impl<'a> Job<'a> {
     }
 
     fn run(&mut self) -> Step<()> {
+        let confirmed_hold = self.ticket.hold_decision == Some(HoldDecision::Confirmed);
+        let wants_hold = self.ticket.hold_ttl.is_some() && !confirmed_hold;
         let mut attempt = 0;
         loop {
             attempt += 1;
             self.ticket.attempts = attempt;
             self.integrate()?;
-            if self.ticket.checks_reused_from.is_none() {
+            if confirmed_hold {
+                if self.ticket.checks_reused_from.is_none() {
+                    return Err(refused(
+                        "cannot confirm hold without rerunning checks: the target or check inputs changed since the hold started",
+                        Some(format!(
+                            "restart any stopped service, then run `wheelsdown land {} --hold` for a fresh check",
+                            self.ticket.branch
+                        )),
+                    ));
+                }
+            } else if self.ticket.checks_reused_from.is_none() {
                 self.checks_without_drift()?;
                 self.record_receipt()?;
+            }
+            if wants_hold {
+                if self.ticket.flaky {
+                    return Err(refused(
+                        "checks passed only on retry (flaky), so no reusable receipt was recorded; cannot hold the queue for a fast confirm",
+                        Some(format!(
+                            "land without --hold (`wheelsdown land {}`), or stabilize the flaky check first",
+                            self.ticket.branch
+                        )),
+                    ));
+                }
+                if self.ticket.receipt_key.is_none() {
+                    return Err(refused(
+                        "check inputs could not be observed, so no reusable receipt was recorded; cannot hold the queue for a fast confirm",
+                        Some(format!(
+                            "fix unobservable [receipts] inputs or [checkout] links, or land without --hold (`wheelsdown land {}`)",
+                            self.ticket.branch
+                        )),
+                    ));
+                }
             }
             self.set_phase(Phase::Checked)?;
             if self.ticket.mode == Mode::Check {
                 return Ok(());
+            }
+            if wants_hold {
+                return Err(Halt::Hold);
             }
             match self.advance()? {
                 Advance::Done => break,
@@ -294,6 +379,18 @@ impl<'a> Job<'a> {
                 ticket.message = Some(message);
                 ticket.fix = Some(format!("wheelsdown resume {}", ticket.id));
             }
+            Err(Halt::Hold) => {
+                let ttl = ticket.hold_ttl.unwrap_or(DEFAULT_HOLD_SECS);
+                let now = crate::now();
+                ticket.state = State::Holding;
+                ticket.outcome = None;
+                ticket.hold_until = Some(now.saturating_add(ttl));
+                ticket.message = Some(format!(
+                    "checks passed on candidate {}; holding the queue for {ttl}s",
+                    short(ticket.candidate.as_deref().unwrap_or_default())
+                ));
+                ticket.fix = None;
+            }
             // Delivery is proven; only cleanup stopped. Still a landing, never "push pending".
             Err(halt) if ticket.phase >= Phase::Verified => {
                 let reason = halt_to_error(halt).to_string();
@@ -330,11 +427,13 @@ impl<'a> Job<'a> {
                 ticket.fix = Some("land again".to_string());
             }
         }
+        let status_label = match (self.ticket.state, self.ticket.outcome) {
+            (State::Holding, _) => "holding".to_string(),
+            (_, Some(outcome)) => format!("{outcome:?}"),
+            (_, None) => "needs resume".to_string(),
+        };
         self.log(&format!(
-            "{}: {}",
-            self.ticket
-                .outcome
-                .map_or("needs resume".to_string(), |o| format!("{o:?}")),
+            "{status_label}: {}",
             self.ticket.message.clone().unwrap_or_default()
         ));
         // Refs go first: an observer that sees the terminal record finds none left behind,
@@ -352,6 +451,11 @@ impl<'a> Job<'a> {
         // One queue-lock section, so a `resume` cannot write a fresh sidecar in between.
         store.with_queue_lock(|| {
             store.save(ticket)?;
+            if ticket.state == State::Holding {
+                store.write_hold_pointer(&ticket.id)?;
+            } else {
+                store.clear_hold_pointer(Some(&ticket.id));
+            }
             if done {
                 store.remove_sidecar(&ticket.id);
             }
@@ -394,6 +498,7 @@ fn push_pending(ticket: &mut Ticket, halt: Halt) {
             message, failure, ..
         } => (message, false, failure),
         Halt::Error { message, .. } | Halt::Park(message) => (message, false, None),
+        Halt::Hold => ("hold paused".to_string(), false, None),
     };
     let landed = ticket.landed.clone().unwrap_or_default();
     let remote = ticket.remote.clone().unwrap_or_default();
@@ -511,6 +616,7 @@ fn halt_to_error(halt: Halt) -> anyhow::Error {
         | Halt::Refused { message, .. }
         | Halt::Park(message)
         | Halt::PushPending { message, .. } => anyhow::anyhow!(message),
+        Halt::Hold => anyhow::anyhow!("hold paused"),
     }
 }
 

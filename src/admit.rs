@@ -5,7 +5,10 @@ use crate::git::Git;
 use crate::repo::{Repo, local_git};
 use crate::report::{self, CliError};
 use crate::store::Store;
-use crate::ticket::{Mode, Outcome, Phase, State, TICKET_VERSION, Ticket};
+use crate::ticket::{
+    DEFAULT_HOLD_SECS, HOLD_TICKET_VERSION, HoldDecision, MAX_HOLD_SECS, Mode, Outcome, Phase,
+    State, TICKET_VERSION, Ticket,
+};
 use crate::{envs, worker};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -23,6 +26,12 @@ pub struct LandArgs {
     /// Run the checks on the candidate and report; do not move the target.
     #[arg(long)]
     pub check: bool,
+    /// Run the checks and hold the landing slot until `confirm`, `cancel` or timeout.
+    #[arg(long, conflicts_with = "check")]
+    pub hold: bool,
+    /// Seconds to hold the landing slot after checks pass (default: 180, max: 600).
+    #[arg(long, value_name = "SECS", requires = "hold")]
+    pub hold_timeout: Option<u64>,
     /// Land, but keep the worktree, local branch and remote branch.
     #[arg(long)]
     pub keep: bool,
@@ -89,9 +98,29 @@ pub fn land(args: &LandArgs) -> Result<i32, CliError> {
             return Err(CliError::new(message, fix));
         }
     }
+    let hold_ttl = if args.hold {
+        let secs = args.hold_timeout.unwrap_or(DEFAULT_HOLD_SECS);
+        if secs == 0 || secs > MAX_HOLD_SECS {
+            return Err(CliError::new(
+                format!(
+                    "--hold-timeout must be between 1 and {MAX_HOLD_SECS} seconds (got {secs})"
+                ),
+                format!(
+                    "pass a value in 1..={MAX_HOLD_SECS}, or omit --hold-timeout for the {DEFAULT_HOLD_SECS}s default"
+                ),
+            ));
+        }
+        Some(secs)
+    } else {
+        None
+    };
     let frozen = envs::freeze(&config.env.pass);
     let proposal = Ticket {
-        version: TICKET_VERSION,
+        version: if hold_ttl.is_some() {
+            HOLD_TICKET_VERSION
+        } else {
+            TICKET_VERSION
+        },
         id: String::new(),
         seq: 0,
         created_at: crate::now(),
@@ -134,12 +163,27 @@ pub fn land(args: &LandArgs) -> Result<i32, CliError> {
         cleanup_plan: None,
         added_pass_names: Vec::new(),
         policy_review: None,
+        hold_ttl,
+        hold_until: None,
+        hold_decision: None,
     };
-    let (ticket, attached) =
+    let admitted =
         store.with_queue_lock(|| admit(&store, &git, &repo, proposal, &frozen.secret))?;
+    let (ticket, attached, active_hold) = match admitted {
+        Admitted::Conflict(error) => return Err(error),
+        Admitted::Accepted {
+            ticket,
+            attached,
+            active_hold,
+        } => (ticket, attached, active_hold),
+    };
     let id = &ticket.id;
     let status = if attached {
-        "is already queued"
+        if ticket.state == State::Holding {
+            "is already holding"
+        } else {
+            "is already queued"
+        }
     } else {
         "queued"
     };
@@ -148,8 +192,12 @@ pub fn land(args: &LandArgs) -> Result<i32, CliError> {
         short(&pinned)
     );
     eprintln!("wheelsdown: if this call is interrupted, reattach with: wheelsdown wait {id}");
+    let initial_blocked_by = active_hold.as_deref().map(|holder| {
+        eprintln!("wheelsdown: {id}: {}", report::hold_wait_notice(holder));
+        holder.id.clone()
+    });
     worker::kick(&repo, &store)?;
-    observe(&repo, &store, id, &args.observe, true)
+    observe(&repo, &store, id, &args.observe, true, initial_blocked_by)
 }
 
 pub fn wait(id: &str, args: &ObserveArgs) -> Result<i32, CliError> {
@@ -162,9 +210,124 @@ pub fn wait(id: &str, args: &ObserveArgs) -> Result<i32, CliError> {
             "run `wheelsdown status` to list tickets",
         )
     })?;
-    let pending = !found.is_terminal() && found.state != State::NeedsResume;
+    let pending = !is_settled(&found, crate::now());
     worker::kick(&repo, &store)?;
-    observe(&repo, &store, id, args, pending)
+    observe(&repo, &store, id, args, pending, None)
+}
+
+/// `confirm <id>`: atomically confirm a holding ticket so it lands immediately.
+pub fn confirm(id: &str, args: &ObserveArgs) -> Result<i32, CliError> {
+    decide_hold(id, HoldDecision::Confirmed, args)
+}
+
+/// `cancel <id>`: atomically release a holding ticket without moving the target.
+pub fn cancel(id: &str, args: &ObserveArgs) -> Result<i32, CliError> {
+    decide_hold(id, HoldDecision::Cancelled, args)
+}
+
+enum HoldAction {
+    Print(Box<Ticket>),
+    Observe { notice: Option<String> },
+}
+
+fn decide_hold(id: &str, requested: HoldDecision, args: &ObserveArgs) -> Result<i32, CliError> {
+    let cwd = std::env::current_dir().map_err(anyhow::Error::from)?;
+    let repo = Repo::discover(&cwd)?;
+    let store = Store::open(repo.state())?;
+    let outcome = store.with_queue_lock(|| -> anyhow::Result<Result<HoldAction, CliError>> {
+        let mut ticket = match store.find(id) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                return Ok(Err(CliError::new(
+                    format!("{error:#}"),
+                    "run `wheelsdown status` to list tickets",
+                )));
+            }
+        };
+        let now = crate::now();
+        match (ticket.state, ticket.hold_decision) {
+            (_, Some(existing)) if existing == requested => {
+                if ticket.is_terminal() || ticket.state == State::NeedsResume {
+                    Ok(Ok(HoldAction::Print(Box::new(ticket))))
+                } else {
+                    Ok(Ok(HoldAction::Observe { notice: None }))
+                }
+            }
+            (_, Some(HoldDecision::Cancelled | HoldDecision::Expired)) => {
+                if ticket.is_terminal() {
+                    Ok(Ok(HoldAction::Print(Box::new(ticket))))
+                } else {
+                    Ok(Ok(HoldAction::Observe { notice: None }))
+                }
+            }
+            (_, Some(HoldDecision::Confirmed)) if requested == HoldDecision::Cancelled => {
+                Ok(Err(CliError::new(
+                    format!("ticket {id} was already confirmed and cannot be cancelled"),
+                    format!("follow it with `wheelsdown wait {id}`"),
+                )))
+            }
+            (State::Holding, None) => {
+                let winner = if now >= ticket.hold_until.unwrap_or(0) {
+                    HoldDecision::Expired
+                } else {
+                    requested
+                };
+                ticket.hold_decision = Some(winner);
+                ticket.state = State::Queued;
+                ticket.message = None;
+                ticket.fix = None;
+                ticket.updated_at = now;
+                store.save(&ticket)?;
+                store.clear_hold_pointer(Some(&ticket.id));
+                let notice = match winner {
+                    HoldDecision::Confirmed => Some(format!(
+                        "wheelsdown: ticket {id} confirmed; landing (reattach with: wheelsdown wait {id})"
+                    )),
+                    HoldDecision::Cancelled => Some(format!(
+                        "wheelsdown: ticket {id} cancelled; releasing the queue"
+                    )),
+                    HoldDecision::Expired => Some(format!(
+                        "wheelsdown: ticket {id} already expired; releasing the queue"
+                    )),
+                };
+                Ok(Ok(HoldAction::Observe { notice }))
+            }
+            (State::Queued | State::Running, None)
+                if requested == HoldDecision::Confirmed && ticket.hold_ttl.is_some() =>
+            {
+                Ok(Err(CliError::new(
+                    format!(
+                        "ticket {id} is still {} and has not entered hold yet",
+                        ticket.phase.name()
+                    ),
+                    format!("wait for checks to pass with `wheelsdown wait {id}`, then confirm"),
+                )))
+            }
+            _ => {
+                let verb = match requested {
+                    HoldDecision::Confirmed => "confirmed",
+                    HoldDecision::Cancelled => "cancelled",
+                    HoldDecision::Expired => "expired",
+                };
+                Ok(Err(CliError::new(
+                    format!("ticket {id} is not holding"),
+                    format!(
+                        "only a ticket in `holding` state can be {verb}; run `wheelsdown status` to list tickets"
+                    ),
+                )))
+            }
+        }
+    })?;
+    match outcome? {
+        HoldAction::Print(ticket) => Ok(report::print_ticket(&ticket, args.json)),
+        HoldAction::Observe { notice } => {
+            if let Some(line) = notice {
+                eprintln!("{line}");
+            }
+            worker::kick(&repo, &store)?;
+            observe(&repo, &store, id, args, true, None)
+        }
+    }
 }
 
 /// What a re-queued ticket should do.
@@ -211,12 +374,17 @@ pub fn requeue(id: &str, again: Again, args: &ObserveArgs) -> Result<i32, CliErr
     }
     eprintln!("wheelsdown: ticket {id} queued again; reattach with: wheelsdown wait {id}");
     worker::kick(&repo, &store)?;
-    observe(&repo, &store, id, args, true)
+    observe(&repo, &store, id, args, true, None)
 }
 
 /// Re-queues the ticket, or returns it unchanged when there is nothing to do.
 fn prepare_requeue(store: &Store, id: &str, again: Again) -> anyhow::Result<Option<Ticket>> {
     let mut ticket = store.find(id)?;
+    if ticket.state == State::Holding {
+        anyhow::bail!(
+            "ticket {id} is holding; run `wheelsdown confirm {id}` to land it or `wheelsdown cancel {id}` to release it"
+        );
+    }
     let undelivered = matches!(
         ticket.outcome,
         Some(Outcome::PushPending | Outcome::PushUnconfirmed)
@@ -296,6 +464,15 @@ pub fn admission_config(
     Ok(found.unwrap_or_default())
 }
 
+enum Admitted {
+    Accepted {
+        ticket: Box<Ticket>,
+        attached: bool,
+        active_hold: Option<Box<Ticket>>,
+    },
+    Conflict(CliError),
+}
+
 /// Attaches to a pending ticket with the same intent, or records a new one. Runs under the
 /// queue lock.
 fn admit(
@@ -304,13 +481,46 @@ fn admit(
     repo: &Repo,
     mut ticket: Ticket,
     secret: &std::collections::BTreeMap<String, String>,
-) -> anyhow::Result<(Ticket, bool)> {
+) -> anyhow::Result<Admitted> {
     let tickets = store.list()?;
+    let now = crate::now();
+    let active_hold = tickets
+        .iter()
+        .find(|existing| {
+            existing.state == State::Holding
+                && existing.hold_decision.is_none()
+                && !existing.is_hold_expired(now)
+        })
+        .cloned();
     if let Some(existing) = tickets
         .iter()
         .find(|existing| !existing.is_terminal() && existing.same_intent(&ticket))
     {
-        return Ok((existing.clone(), true));
+        let blocked = active_hold.filter(|holder| holder.id != existing.id);
+        return Ok(Admitted::Accepted {
+            ticket: Box::new(existing.clone()),
+            attached: true,
+            active_hold: blocked.map(Box::new),
+        });
+    }
+    if ticket.hold_ttl.is_none()
+        && let Some(holder) = &active_hold
+        && holder.branch == ticket.branch
+        && holder.pinned == ticket.pinned
+        && holder.target == ticket.target
+    {
+        return Ok(Admitted::Conflict(CliError::new(
+            format!(
+                "ticket {} is already holding `{}` at {}",
+                holder.id,
+                holder.branch,
+                short(&holder.pinned)
+            ),
+            format!(
+                "run `wheelsdown confirm {}` to land it, or `wheelsdown cancel {}` to release the hold",
+                holder.id, holder.id
+            ),
+        )));
     }
     ticket.seq = tickets.last().map_or(1, |last| last.seq + 1);
     ticket.id = new_id(&ticket, |id| tickets.iter().any(|other| other.id == id));
@@ -320,7 +530,11 @@ fn admit(
         store.write_sidecar(&ticket.id, secret)?;
     }
     store.save(&ticket)?;
-    Ok((ticket, false))
+    Ok(Admitted::Accepted {
+        ticket: Box::new(ticket),
+        attached: false,
+        active_hold: active_hold.map(Box::new),
+    })
 }
 
 /// Eight hex characters: short enough to type, unique among this repository's tickets.
@@ -345,23 +559,34 @@ fn new_id(ticket: &Ticket, taken: impl Fn(&str) -> bool) -> String {
     }
 }
 
-/// Follows a ticket until it is terminal or parked, or the observer is told to detach.
+fn is_settled(ticket: &Ticket, now: u64) -> bool {
+    ticket.is_terminal()
+        || ticket.state == State::NeedsResume
+        || (ticket.state == State::Holding
+            && ticket.hold_decision.is_none()
+            && !ticket.is_hold_expired(now))
+}
+
+/// Follows a ticket until it is terminal, parked or holding, or the observer is told to detach.
 fn observe(
     repo: &Repo,
     store: &Store,
     id: &str,
     args: &ObserveArgs,
     pending_at_start: bool,
+    initial_blocked_by: Option<String>,
 ) -> Result<i32, CliError> {
     let started = Instant::now();
     let limit = args.wait_timeout.map(Duration::from_secs);
     let mut last_phase = None;
     let mut last_attempt = 0;
     let mut last_reused = None;
+    let mut last_blocked_by = initial_blocked_by;
     let mut last_kick = Instant::now();
     loop {
         let ticket = store.find(id)?;
-        let settled = ticket.is_terminal() || ticket.state == State::NeedsResume;
+        let now = crate::now();
+        let settled = is_settled(&ticket, now);
         let detached = args.no_wait || limit.is_some_and(|limit| started.elapsed() >= limit);
         // Announced also from the final snapshot, so a quick last step is not lost between
         // polls; a ticket that was already settled when we attached gets only its result.
@@ -385,11 +610,35 @@ fn observe(
             }
         }
         if settled || detached {
-            return Ok(report::print_ticket(&ticket, args.json));
+            let blocked_by = if !settled && ticket.state == State::Queued {
+                store
+                    .active_hold()?
+                    .filter(|holder| holder.id != ticket.id && !holder.is_hold_expired(now))
+            } else {
+                None
+            };
+            return Ok(report::print_ticket_with_hold(
+                &ticket,
+                blocked_by.as_ref(),
+                args.json,
+            ));
         }
         if last_phase != Some(ticket.phase) {
             eprintln!("wheelsdown: {id}: {}", ticket.phase.name());
             last_phase = Some(ticket.phase);
+        }
+        if ticket.state == State::Queued {
+            if let Some(holder) = store
+                .active_hold()?
+                .filter(|holder| holder.id != ticket.id && !holder.is_hold_expired(now))
+            {
+                if last_blocked_by.as_deref() != Some(holder.id.as_str()) {
+                    eprintln!("wheelsdown: {id}: {}", report::hold_wait_notice(&holder));
+                    last_blocked_by = Some(holder.id);
+                }
+            } else {
+                last_blocked_by = None;
+            }
         }
         if last_kick.elapsed() >= REKICK {
             worker::kick(repo, store)?;

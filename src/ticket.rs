@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const TICKET_VERSION: u32 = 1;
+/// Tickets submitted with `--hold` use version 2 so older workers fail closed instead of
+/// advancing the target without confirmation.
+pub const HOLD_TICKET_VERSION: u32 = 2;
+pub const DEFAULT_HOLD_SECS: u64 = 180;
+pub const MAX_HOLD_SECS: u64 = 600;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -20,6 +25,8 @@ pub enum State {
     Queued,
     /// Claimed by the worker that holds the run lock.
     Running,
+    /// Checks passed; holding the head of the queue until `confirm`, `cancel` or timeout.
+    Holding,
     /// Parked; only `wheelsdown resume <id>` continues it. The queue moves on.
     NeedsResume,
     /// Terminal: `outcome` is set.
@@ -63,10 +70,20 @@ impl Phase {
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub enum HoldDecision {
+    Confirmed,
+    Cancelled,
+    Expired,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Landed,
     Checked,
     Refused,
+    Cancelled,
+    Expired,
     Error,
     PushPending,
     PushUnconfirmed,
@@ -76,7 +93,7 @@ impl Outcome {
     pub fn exit_code(self) -> i32 {
         match self {
             Outcome::Landed | Outcome::Checked => 0,
-            Outcome::Refused => 1,
+            Outcome::Refused | Outcome::Cancelled | Outcome::Expired => 1,
             Outcome::Error => 2,
             Outcome::PushPending | Outcome::PushUnconfirmed => 4,
         }
@@ -193,6 +210,15 @@ pub struct Ticket {
     /// `resume` is the review: a retry onto this same tip then runs under its config.
     #[serde(default)]
     pub policy_review: Option<String>,
+    /// Requested hold duration in seconds (`--hold`). `None` for ordinary submissions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_ttl: Option<u64>,
+    /// Epoch timestamp when an active hold expires (set upon entering `State::Holding`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_until: Option<u64>,
+    /// The single atomic winner of `confirm`, `cancel` or expiry for a `--hold` ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_decision: Option<HoldDecision>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -228,6 +254,7 @@ impl Ticket {
             && self.note == other.note
             && self.remote == other.remote
             && self.bootstrap == other.bootstrap
+            && self.hold_ttl == other.hold_ttl
     }
 
     pub fn is_terminal(&self) -> bool {
@@ -237,6 +264,28 @@ impl Ticket {
     /// Queued, or claimed by a worker that may have died; the run-lock holder decides which.
     pub fn is_runnable(&self) -> bool {
         matches!(self.state, State::Queued | State::Running)
+    }
+
+    /// Active hold reservation: stays ahead of ordinary queued or resumed tickets until the
+    /// hold settles (cancelled, expired, or landed locally after confirmation).
+    pub fn has_reservation(&self) -> bool {
+        matches!(self.state, State::Holding | State::Queued | State::Running)
+            && (self.state == State::Holding
+                || (self.hold_decision.is_some() && self.phase < Phase::LandedLocal))
+    }
+
+    pub fn hold_remaining_secs(&self, now: u64) -> Option<u64> {
+        if self.state == State::Holding && self.hold_decision.is_none() {
+            Some(self.hold_until.unwrap_or(0).saturating_sub(now))
+        } else {
+            None
+        }
+    }
+
+    pub fn is_hold_expired(&self, now: u64) -> bool {
+        self.state == State::Holding
+            && self.hold_decision.is_none()
+            && now >= self.hold_until.unwrap_or(0)
     }
 
     pub fn file_name(&self) -> String {

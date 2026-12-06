@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Held landings (`wheelsdown land <branch> --hold`, optional `--hold-timeout <1..=600>`, default 180 s) with `wheelsdown confirm <id>` and `wheelsdown cancel <id>`. After checks pass with a reusable receipt, the ticket holds the head of the queue (ahead of queued and older resumed tickets) until confirmed, cancelled or expired, exits `3` with `outcome: "holding"` and `again: null`, and notifies blocked callers on stderr, JSON (`blocked_by`) and `status`. Confirming revalidates the receipt and refuses without starting a fresh check run if the target or inputs drifted outside `[receipts] irrelevant_paths`; landing early, cancelling or expiring releases the slot immediately while keeping the passing receipt. Hold tickets use ticket schema version 2 so older wheelsdown binaries fail closed instead of advancing unconfirmed (upgrade wheelsdown before using `--hold`).
+
 ## 0.1.3 (2026-12-01)
 
 - `[receipts] irrelevant_paths`: Git glob pathspecs that no check reads, such as task notes. When the target moved only there, during a land or between `land --check` and `land`, wheelsdown merges again and reuses the passing result instead of rerunning the checks. The new base and candidate must differ from the checked ones only in those paths, never in `wheelsdown.toml`. The output says so, and the JSON names the commit the checks ran on (`reused_candidate`). Opt-in; without it nothing changes. Older versions reject the key, so upgrade wheelsdown before adding it.

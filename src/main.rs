@@ -43,6 +43,18 @@ enum Command {
         #[command(flatten)]
         observe: admit::ObserveArgs,
     },
+    /// Confirm a holding ticket so it lands immediately.
+    Confirm {
+        id: String,
+        #[command(flatten)]
+        observe: admit::ObserveArgs,
+    },
+    /// Release a holding ticket without moving the target.
+    Cancel {
+        id: String,
+        #[command(flatten)]
+        observe: admit::ObserveArgs,
+    },
     /// Continue a landed-but-undelivered (exit 4) or parked ticket; reads the remote back first.
     Resume {
         id: String,
@@ -138,6 +150,8 @@ fn main() {
     let (result, as_json) = match &cli.command {
         Command::Land(args) => (admit::land(args), args.observe.json),
         Command::Wait { id, observe } => (admit::wait(id, observe), observe.json),
+        Command::Confirm { id, observe } => (admit::confirm(id, observe), observe.json),
+        Command::Cancel { id, observe } => (admit::cancel(id, observe), observe.json),
         Command::Resume { id, observe } => (
             admit::requeue(id, admit::Again::Resume, observe),
             observe.json,

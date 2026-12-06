@@ -135,6 +135,16 @@ wheelsdown land feature --check
 
 A later `land` of the same branch, commit and note, on an unchanged target, remote and inputs, can reuse that passing result. Reuse is never guaranteed: a flaky pass, a missing receipt or changed or unobservable inputs rerun the checks ([details](docs/how-it-works.md#receipts-keying-and-reuse)). If agents commit notes or status files to the target while landings run, list those paths in `[receipts] irrelevant_paths`: a move only there then keeps the passing result.
 
+To check a branch and hold the head of the queue for a short confirmation window (for example a live-service stop window, default 180 s, max 600 s):
+
+```sh
+wheelsdown land feature --hold                   # runs checks, then holds the slot (exit 3)
+wheelsdown confirm <id>                          # lands immediately on a receipt hit
+wheelsdown cancel <id>                           # releases the slot and keeps the receipt
+```
+
+While a hold is active, other submissions stay queued behind it and print a notice naming the holding ticket and remaining time. Confirming revalidates the receipt without starting a fresh check run (if the target or inputs changed outside `[receipts] irrelevant_paths`, `confirm` refuses before moving the target so downtime stays short). A hold that is cancelled or expires releases the slot and keeps its passing receipt.
+
 ## Using it from an agent harness
 
 Any agent that can run shell commands can use wheelsdown.
@@ -158,6 +168,8 @@ Agent behaviour:
 | Command | What it does |
 |---|---|
 | `wheelsdown land [<branch>]` | Queue the branch and land it. Without a branch, uses the current branch. |
+| `wheelsdown confirm <id>` | Confirm a holding ticket so it lands immediately (revalidates receipt; refuses on miss). |
+| `wheelsdown cancel <id>` | Release a holding ticket without moving the target (keeps the passing receipt). |
 | `wheelsdown wait <id>` | Attach to a ticket and print its result. |
 | `wheelsdown resume <id>` | Continue a ticket that landed locally but is undelivered (exit `4`) or waits for resume. Reads the remote back first, so an accepted push is never repeated. |
 | `wheelsdown cleanup <id>` | Resume cleanup from a recorded, verified landing. Never takes a bare branch name. |
@@ -171,6 +183,8 @@ Agent behaviour:
 | Option | Meaning |
 |---|---|
 | `--check` | Run the checks on the candidate, or reuse a matching passing result, and report; do not move the target. |
+| `--hold` | Run the checks and hold the landing slot until `confirm`, `cancel` or timeout (default 180 s). Conflicts with `--check`. |
+| `--hold-timeout <secs>` | Seconds to hold the slot after checks pass (`1..=600`, default `180`). Requires `--hold`. |
 | `--keep` | Land, but keep the worktree, local branch and remote branch. |
 | `--note <text>` | Stored on the ticket and used in the merge commit message (`Merge <branch>: <note>`). |
 | `--expect-tip <sha>` | Refuse admission unless the branch currently points at this commit. |
@@ -179,9 +193,9 @@ Agent behaviour:
 | `--no-wait` | Admit and print the ticket id, then return (exit `3`). |
 | `--json` | One JSON object on stdout; progress on stderr. |
 
-`wait`, `resume` and `cleanup` take `--json`, `--wait-timeout <secs>` and `--no-wait`. `status` takes `--json` and `--limit <N>` (default 10).
+`wait`, `confirm`, `cancel`, `resume` and `cleanup` take `--json`, `--wait-timeout <secs>` and `--no-wait`. `status` takes `--json` and `--limit <N>` (default 10).
 
-Running the same `land` again (same branch, commit, target, remote, mode, `--keep`, note and `--bootstrap`) attaches to the pending ticket instead of queueing a duplicate.
+Running the same `land` again (same branch, commit, target, remote, mode, `--keep`, note, `--bootstrap` and `--hold` timeout) attaches to the pending ticket instead of queueing a duplicate (attaching to a holding ticket does not renew its deadline). Submitting a plain `land` or `--check` for a branch and commit that is currently holding is refused with the holding ticket's `confirm` and `cancel` commands.
 
 `target`, `remote` and `env.pass` names are read at submission from `wheelsdown.toml` at the main worktree's `HEAD`; the worker refuses the ticket if the target's copy names a different target or remote. A ticket needing uncaptured `env.pass` names waits for `wheelsdown resume <id>`, which captures them from your shell. The remote must have exactly one push URL ([details](docs/how-it-works.md#target-move-and-push)).
 
@@ -252,9 +266,9 @@ inputs = ["rust-toolchain.toml"]
 | Code | Meaning |
 |---|---|
 | `0` | Landed (or, with `--check`, the checks passed). |
-| `1` | Refused: conflict, checks failed, or the local and remote target diverged. |
+| `1` | Refused, cancelled or expired: conflict, checks failed, diverged target, hold cancelled, or hold expired. |
 | `2` | Usage, configuration or local error. The output includes a `fix`. |
-| `3` | Pending: either the observer detached and the ticket is queued or running, or the ticket is parked until `resume` and nothing runs. Run the `again` command from the result: `wheelsdown wait <id>` or `wheelsdown resume <id>`. |
+| `3` | Pending: observer detached, ticket parked until `resume`, or ticket holding the slot (`outcome: "holding"`). Run `again` (`wait` or `resume`), or deliberately run `confirm` / `cancel` for a hold (`again` is `null` while holding). |
 | `4` | Landed locally, delivery not proven (push pending or unconfirmed). Use `wheelsdown resume <id>`. |
 
 A failure result gives the failing check, its exit code, the last 40 lines of output, the log path and a repro on the kept candidate (`refs/wheelsdown/candidates/<id>`; the last 20 are kept). The repro does not recreate `checkout.links` or `env.pass`; add them by hand.

@@ -4,6 +4,7 @@ use crate::config::short;
 use crate::repo::Repo;
 use crate::report::{self, CliError};
 use crate::store::Store;
+use crate::ticket::State;
 use serde_json::json;
 
 pub fn status(as_json: bool, limit: usize) -> Result<i32, CliError> {
@@ -14,10 +15,27 @@ pub fn status(as_json: bool, limit: usize) -> Result<i32, CliError> {
     let (done, open): (Vec<_>, Vec<_>) = tickets.iter().partition(|ticket| ticket.is_terminal());
     let recent: Vec<_> = done.iter().rev().take(limit).collect();
     let holders = store.lock_holders();
+    let now = crate::now();
+    let active_hold = open
+        .iter()
+        .copied()
+        .find(|ticket| ticket.state == State::Holding && ticket.hold_decision.is_none());
 
     if as_json {
+        let queue: Vec<_> = open
+            .iter()
+            .map(|ticket| {
+                let blocked = if ticket.state == State::Queued {
+                    active_hold.filter(|holder| holder.id != ticket.id)
+                } else {
+                    None
+                };
+                report::ticket_json_with_hold(ticket, blocked)
+            })
+            .collect();
         let object = json!({
-            "queue": open.iter().map(|ticket| report::ticket_json(ticket)).collect::<Vec<_>>(),
+            "queue": queue,
+            "hold": active_hold.map(|holder| report::hold_summary_json(holder, now)),
             "lock_holders": holders,
             "recent": recent.iter().map(|ticket| report::ticket_json(ticket)).collect::<Vec<_>>(),
         });
@@ -31,16 +49,42 @@ pub fn status(as_json: bool, limit: usize) -> Result<i32, CliError> {
         let pids: Vec<String> = holders.iter().map(u32::to_string).collect();
         println!("run lock: held by pid {}", pids.join(", "));
     }
+    if let Some(holder) = active_hold {
+        if holder.is_hold_expired(now) {
+            println!(
+                "hold: {} ({}, expired; waiting for worker)",
+                holder.id, holder.branch
+            );
+        } else {
+            let remaining = holder.hold_remaining_secs(now).unwrap_or(0);
+            println!(
+                "hold: {} ({}, {remaining}s left; `wheelsdown confirm {}` or `wheelsdown cancel {}`)",
+                holder.id, holder.branch, holder.id, holder.id
+            );
+        }
+    }
     if open.is_empty() {
         println!("queue: empty");
     } else {
         println!("queue:");
     }
     for ticket in &open {
+        let state = if ticket.state == State::Holding && ticket.hold_decision.is_none() {
+            if ticket.is_hold_expired(now) {
+                "holding (exp)".to_string()
+            } else {
+                format!(
+                    "holding ({}s)",
+                    ticket.hold_remaining_secs(now).unwrap_or(0)
+                )
+            }
+        } else {
+            format!("{:?}", ticket.state).to_lowercase()
+        };
         println!(
-            "  {}  {:<12} {} at {}",
+            "  {}  {:<14} {} at {}",
             ticket.id,
-            format!("{:?}", ticket.state).to_lowercase(),
+            state,
             ticket.branch,
             short(&ticket.pinned)
         );

@@ -3,10 +3,11 @@
 use crate::pipeline;
 use crate::repo::Repo;
 use crate::store::Store;
-use crate::ticket::{State, Ticket};
+use crate::ticket::{HoldDecision, State, Ticket};
 use anyhow::{Context, Result};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// Hidden subcommand that runs the worker.
 pub const WORKER_COMMAND: &str = "__worker";
@@ -67,36 +68,134 @@ pub fn run(common: &Path) -> Result<()> {
         let waiting = store
             .list()?
             .iter()
-            .any(|ticket| ticket.state == State::Queued);
+            .any(|ticket| ticket.is_runnable() || ticket.state == State::Holding);
         if !waiting {
             return Ok(());
         }
     }
 }
 
-fn drain(store: &Store, repo: &Repo) -> Result<()> {
-    while let Some(ticket) = claim(store)? {
-        let id = ticket.id.clone();
-        if let Err(error) = pipeline::process(store, repo, ticket) {
-            eprintln!("[{id}] worker error: {error:#}");
-            return Err(error);
-        }
-    }
-    Ok(())
+enum Next {
+    Process(Ticket),
+    FinalizeHold(Ticket),
+    WaitHold(String),
+    Idle,
 }
 
-/// Takes the oldest runnable ticket. A `running` ticket seen while we hold the run lock was
-/// claimed by a worker that died; the pipeline recovers it from what Git shows, not from its
-/// phase label.
-fn claim(store: &Store) -> Result<Option<Ticket>> {
+fn drain(store: &Store, repo: &Repo) -> Result<()> {
+    loop {
+        match claim_next(store)? {
+            Next::Process(ticket) => {
+                let id = ticket.id.clone();
+                if let Err(error) = pipeline::process(store, repo, ticket) {
+                    eprintln!("[{id}] worker error: {error:#}");
+                    return Err(error);
+                }
+            }
+            Next::FinalizeHold(ticket) => {
+                let id = ticket.id.clone();
+                if let Err(error) = pipeline::finalize_hold(store, repo, ticket) {
+                    eprintln!("[{id}] worker error: {error:#}");
+                    return Err(error);
+                }
+            }
+            Next::WaitHold(id) => {
+                wait_for_hold(store, &id)?;
+            }
+            Next::Idle => return Ok(()),
+        }
+    }
+}
+
+/// Polls a single holding ticket until confirmed, cancelled or expired, sleeping outside the
+/// queue lock so CLI commands never contend with the wait.
+fn wait_for_hold(store: &Store, id: &str) -> Result<()> {
+    loop {
+        let remaining = store.with_queue_lock(|| {
+            let ticket = store.find(id)?;
+            if ticket.state != State::Holding || ticket.hold_decision.is_some() {
+                return Ok(0);
+            }
+            Ok(ticket.hold_until.unwrap_or(0).saturating_sub(crate::now()))
+        })?;
+        if remaining == 0 {
+            return Ok(());
+        }
+        let sleep_ms = remaining.saturating_mul(1000).min(250);
+        std::thread::sleep(Duration::from_millis(sleep_ms));
+    }
+}
+
+/// Picks the next action under `queue.lock`:
+/// 1. Recover an interrupted `running` ticket first.
+/// 2. Honor an active hold reservation (holding, confirmed, cancelled or expired) ahead of
+///    ordinary queued or older resumed tickets.
+/// 3. Otherwise claim the oldest queued ticket in FIFO order.
+fn claim_next(store: &Store) -> Result<Next> {
     store.with_queue_lock(|| {
-        let Some(mut ticket) = store.list()?.into_iter().find(Ticket::is_runnable) else {
-            return Ok(None);
+        let tickets = store.list()?;
+        if let Some(mut ticket) = tickets.iter().find(|t| t.state == State::Running).cloned() {
+            ticket.worker_pid = Some(std::process::id());
+            ticket.updated_at = crate::now();
+            store.save(&ticket)?;
+            return Ok(
+                if matches!(
+                    ticket.hold_decision,
+                    Some(HoldDecision::Cancelled | HoldDecision::Expired)
+                ) {
+                    store.clear_hold_pointer(Some(&ticket.id));
+                    Next::FinalizeHold(ticket)
+                } else {
+                    Next::Process(ticket)
+                },
+            );
+        }
+        if let Some(mut ticket) = tickets.iter().find(|t| t.has_reservation()).cloned() {
+            match (ticket.state, ticket.hold_decision) {
+                (State::Holding, None) => {
+                    if ticket.is_hold_expired(crate::now()) {
+                        ticket.hold_decision = Some(HoldDecision::Expired);
+                        ticket.state = State::Running;
+                        ticket.worker_pid = Some(std::process::id());
+                        ticket.updated_at = crate::now();
+                        store.save(&ticket)?;
+                        store.clear_hold_pointer(Some(&ticket.id));
+                        return Ok(Next::FinalizeHold(ticket));
+                    }
+                    if ticket.worker_pid != Some(std::process::id()) {
+                        ticket.worker_pid = Some(std::process::id());
+                        store.save(&ticket)?;
+                    }
+                    store.write_hold_pointer(&ticket.id)?;
+                    return Ok(Next::WaitHold(ticket.id));
+                }
+                (_, Some(HoldDecision::Cancelled | HoldDecision::Expired)) => {
+                    ticket.state = State::Running;
+                    ticket.worker_pid = Some(std::process::id());
+                    ticket.updated_at = crate::now();
+                    store.save(&ticket)?;
+                    store.clear_hold_pointer(Some(&ticket.id));
+                    return Ok(Next::FinalizeHold(ticket));
+                }
+                (_, Some(HoldDecision::Confirmed)) => {
+                    ticket.state = State::Running;
+                    ticket.worker_pid = Some(std::process::id());
+                    ticket.updated_at = crate::now();
+                    store.save(&ticket)?;
+                    store.clear_hold_pointer(Some(&ticket.id));
+                    return Ok(Next::Process(ticket));
+                }
+                _ => {}
+            }
+        }
+        store.clear_hold_pointer(None);
+        let Some(mut ticket) = tickets.into_iter().find(Ticket::is_runnable) else {
+            return Ok(Next::Idle);
         };
         ticket.state = State::Running;
         ticket.worker_pid = Some(std::process::id());
         ticket.updated_at = crate::now();
         store.save(&ticket)?;
-        Ok(Some(ticket))
+        Ok(Next::Process(ticket))
     })
 }

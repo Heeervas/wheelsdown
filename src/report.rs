@@ -53,10 +53,13 @@ pub fn print_error(error: &CliError, as_json: bool) -> i32 {
 
 fn outcome_name(ticket: &Ticket) -> &'static str {
     match (ticket.state, ticket.outcome) {
+        (State::Holding, _) => "holding",
         (State::NeedsResume, _) => "needs_resume",
         (State::Done, Some(Outcome::Landed)) => "landed",
         (State::Done, Some(Outcome::Checked)) => "checked",
         (State::Done, Some(Outcome::Refused)) => "refused",
+        (State::Done, Some(Outcome::Cancelled)) => "cancelled",
+        (State::Done, Some(Outcome::Expired)) => "expired",
         (State::Done, Some(Outcome::Error)) => "error",
         (State::Done, Some(Outcome::PushPending)) => "push_pending",
         (State::Done, Some(Outcome::PushUnconfirmed)) => "push_unconfirmed",
@@ -71,9 +74,11 @@ pub fn exit_code(ticket: &Ticket) -> i32 {
     }
 }
 
-/// The command that continues a non-terminal ticket.
+/// The command that continues a non-terminal ticket. `State::Holding` intentionally returns
+/// `None` so callers following `again` on exit 3 never confirm a hold automatically.
 fn again(ticket: &Ticket) -> Option<String> {
     match ticket.state {
+        State::Holding => None,
         State::NeedsResume => Some(format!("wheelsdown resume {}", ticket.id)),
         State::Queued | State::Running => Some(format!("wheelsdown wait {}", ticket.id)),
         State::Done => match ticket.outcome {
@@ -85,7 +90,45 @@ fn again(ticket: &Ticket) -> Option<String> {
     }
 }
 
+fn confirm_command(ticket: &Ticket) -> Option<String> {
+    if ticket.state == State::Holding && ticket.hold_decision.is_none() {
+        Some(format!("wheelsdown confirm {}", ticket.id))
+    } else {
+        None
+    }
+}
+
+fn cancel_command(ticket: &Ticket) -> Option<String> {
+    if ticket.state == State::Holding && ticket.hold_decision.is_none() {
+        Some(format!("wheelsdown cancel {}", ticket.id))
+    } else {
+        None
+    }
+}
+
+pub fn hold_summary_json(holder: &Ticket, now: u64) -> Value {
+    json!({
+        "id": holder.id,
+        "branch": holder.branch,
+        "hold_until": holder.hold_until,
+        "remaining_secs": holder.hold_remaining_secs(now).unwrap_or(0),
+    })
+}
+
+pub fn hold_wait_notice(holder: &Ticket) -> String {
+    let remaining = holder.hold_remaining_secs(crate::now()).unwrap_or(0);
+    format!(
+        "waiting for hold on {} (`{}`, up to {remaining}s left; wait for it to confirm, cancel or expire)",
+        holder.id, holder.branch
+    )
+}
+
 pub fn ticket_json(ticket: &Ticket) -> Value {
+    ticket_json_with_hold(ticket, None)
+}
+
+pub fn ticket_json_with_hold(ticket: &Ticket, blocked_by: Option<&Ticket>) -> Value {
+    let now = crate::now();
     json!({
         "id": ticket.id,
         "mode": ticket.mode,
@@ -113,33 +156,66 @@ pub fn ticket_json(ticket: &Ticket) -> Value {
         "message": ticket.message,
         "fix": ticket.fix,
         "again": again(ticket),
+        "hold_ttl": ticket.hold_ttl,
+        "hold_until": ticket.hold_until,
+        "hold_remaining_secs": ticket.hold_remaining_secs(now),
+        "hold_decision": ticket.hold_decision,
+        "confirm": confirm_command(ticket),
+        "cancel": cancel_command(ticket),
+        "blocked_by": blocked_by.map(|holder| hold_summary_json(holder, now)),
     })
 }
 
 /// Prints the ticket's result (or pending state) and returns the exit code.
 pub fn print_ticket(ticket: &Ticket, as_json: bool) -> i32 {
+    print_ticket_with_hold(ticket, None, as_json)
+}
+
+pub fn print_ticket_with_hold(ticket: &Ticket, blocked_by: Option<&Ticket>, as_json: bool) -> i32 {
     if as_json {
-        println!("{}", ticket_json(ticket));
+        println!("{}", ticket_json_with_hold(ticket, blocked_by));
     } else {
-        print!("{}", ticket_text(ticket));
+        print!("{}", ticket_text(ticket, blocked_by));
     }
     exit_code(ticket)
 }
 
-fn ticket_text(ticket: &Ticket) -> String {
+fn ticket_text(ticket: &Ticket, blocked_by: Option<&Ticket>) -> String {
     let mut text = String::new();
     let id = &ticket.id;
+    let now = crate::now();
     let message = ticket.message.clone().unwrap_or_default();
     match outcome_name(ticket) {
         "pending" => text.push_str(&format!(
             "ticket {id} is still {} (the land continues)\n",
             ticket.phase.name()
         )),
+        "holding" => {
+            let remaining = ticket.hold_remaining_secs(now).unwrap_or(0);
+            let detail = if remaining == 0 {
+                "hold expired; waiting for worker".to_string()
+            } else {
+                format!("queue held, up to {remaining}s left")
+            };
+            text.push_str(&format!(
+                "holding (ticket {id}): checks passed on candidate {} ({detail})\n",
+                short(ticket.candidate.as_deref().unwrap_or_default())
+            ));
+        }
         "checked" => text.push_str(&format!(
             "checks passed on candidate {} (ticket {id})\n",
             short(ticket.candidate.as_deref().unwrap_or_default())
         )),
         name => text.push_str(&format!("{name} (ticket {id}): {message}\n")),
+    }
+    if outcome_name(ticket) == "pending"
+        && let Some(holder) = blocked_by
+    {
+        let remaining = holder.hold_remaining_secs(now).unwrap_or(0);
+        text.push_str(&format!(
+            "waiting: queue held by {} (`{}`, up to {remaining}s left)\n",
+            holder.id, holder.branch
+        ));
     }
     if let Some(failure) = &ticket.failure {
         let code = failure
@@ -165,6 +241,12 @@ fn ticket_text(ticket: &Ticket) -> String {
     }
     if ticket.reused_candidate.is_some() {
         text.push_str(&format!("note: {}\n", reused_text(ticket)));
+    }
+    if let Some(cmd) = confirm_command(ticket) {
+        text.push_str(&format!("confirm: {cmd}\n"));
+    }
+    if let Some(cmd) = cancel_command(ticket) {
+        text.push_str(&format!("cancel: {cmd}\n"));
     }
     if let Some(fix) = &ticket.fix {
         text.push_str(&format!("fix: {fix}\n"));

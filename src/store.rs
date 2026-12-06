@@ -4,7 +4,7 @@
 //! directory fsync) and happens under `queue.lock`. `run.lock` is held by the one worker that
 //! processes tickets; observers never take it.
 
-use crate::ticket::{TICKET_VERSION, Ticket};
+use crate::ticket::{HOLD_TICKET_VERSION, State, TICKET_VERSION, Ticket};
 use anyhow::{Context, Result, bail};
 use rustix::io::{FdFlags, fcntl_setfd};
 use std::collections::BTreeMap;
@@ -35,6 +35,13 @@ pub struct Receipt {
     /// environment and inputs share it. Only those can carry across `irrelevant_paths`.
     #[serde(default)]
     pub family: Option<String>,
+}
+
+/// Pointer to the currently holding ticket so polling observers do not reparse every
+/// historical ticket file. The ticket file itself remains the single authority.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HoldPointer {
+    id: String,
 }
 
 pub struct Store {
@@ -213,6 +220,57 @@ impl Store {
         private_dir(&directory)?;
         Ok(directory)
     }
+
+    fn hold_pointer_path(&self) -> PathBuf {
+        self.root.join("hold.json")
+    }
+
+    /// Records the active holding ticket id. Call under the queue lock.
+    pub fn write_hold_pointer(&self, id: &str) -> Result<()> {
+        let pointer = HoldPointer { id: id.to_string() };
+        write_atomic(
+            &self.hold_pointer_path(),
+            &serde_json::to_vec(&pointer)?,
+            0o600,
+        )
+    }
+
+    /// Removes the hold pointer (all, or only when it still names `expected_id`). Call under
+    /// the queue lock.
+    pub fn clear_hold_pointer(&self, expected_id: Option<&str>) {
+        let path = self.hold_pointer_path();
+        if let Some(expected) = expected_id {
+            let matches = fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<HoldPointer>(&bytes).ok())
+                .is_some_and(|pointer| pointer.id == expected);
+            if !matches {
+                return;
+            }
+        }
+        let _ = fs::remove_file(path);
+    }
+
+    /// Returns the currently holding ticket verified against its ticket file, without scanning
+    /// the full ticket history.
+    pub fn active_hold(&self) -> Result<Option<Ticket>> {
+        let bytes = match fs::read(self.hold_pointer_path()) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let Ok(pointer) = serde_json::from_slice::<HoldPointer>(&bytes) else {
+            return Ok(None);
+        };
+        let Ok(ticket) = self.find(&pointer.id) else {
+            return Ok(None);
+        };
+        if ticket.state == State::Holding && ticket.hold_decision.is_none() {
+            Ok(Some(ticket))
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 /// Closes the run lock (never an explicit unlock): an orphaned child keeps it alive.
@@ -278,9 +336,9 @@ fn read_ticket(path: &Path) -> Result<Ticket> {
     let bytes = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     let ticket: Ticket = serde_json::from_slice(&bytes)
         .with_context(|| format!("cannot parse {}", path.display()))?;
-    if ticket.version != TICKET_VERSION {
+    if !matches!(ticket.version, TICKET_VERSION | HOLD_TICKET_VERSION) {
         bail!(
-            "{} has ticket version {}; this wheelsdown reads version {TICKET_VERSION}",
+            "{} has ticket version {}; this wheelsdown reads versions {TICKET_VERSION}..={HOLD_TICKET_VERSION}",
             path.display(),
             ticket.version
         );

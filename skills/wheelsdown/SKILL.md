@@ -20,20 +20,23 @@ wheelsdown is a local landing queue for Git. It queues your branch, merges it on
 ```sh
 wheelsdown land <branch> --json           # queue, check, land, push, clean up
 wheelsdown land <branch> --check --json   # run the checks only; lands nothing
+wheelsdown land <branch> --hold --json    # check and hold the slot (default 180s; exit 3)
+wheelsdown confirm <id> --json            # land a holding ticket immediately
+wheelsdown cancel <id> --json             # release a holding ticket; keep its receipt
 wheelsdown land <branch> --keep --json    # land but keep the worktree and branches
 wheelsdown wait <id>                      # attach to a ticket again
 wheelsdown resume <id>                    # retry a push that did not arrive
 wheelsdown cleanup <id>                   # finish cleanup of a verified landing
-wheelsdown status --json                  # queue, lock holder, recent results
+wheelsdown status --json                  # queue, lock holder, active hold, recent results
 ```
 
-Without `<branch>`, `land` uses the current branch. Add `--note "<why>"` to name the merge commit. `wait`, `resume` and `cleanup` take `--json` too.
+Without `<branch>`, `land` uses the current branch. Add `--note "<why>"` to name the merge commit, or `--hold-timeout <1..=600>` with `--hold`. `wait`, `confirm`, `cancel`, `resume` and `cleanup` take `--json` too.
 
 ## Workflow
 
-1. Commit your work. Run `wheelsdown land <branch> --check --json` when a reviewer needs evidence: it runs the real checks on the real candidate, and the later `land` can reuse the result when nothing it depends on changed (a flaky pass or changed inputs run the checks again).
-2. Run `wheelsdown land <branch> --json`. The ticket id and a `wheelsdown wait <id>` command are printed on stderr immediately.
-3. Read the JSON object on stdout. Report the outcome, the ticket id and, on failure, the failing check and its log path. Do not paraphrase a failure as success.
+1. Commit your work. Run `wheelsdown land <branch> --check --json` when a reviewer needs evidence (long reviews should not hold the queue). For a short confirmation window (such as stopping a live service right before landing), run `wheelsdown land <branch> --hold --json`: it runs the checks and holds the head of the queue for up to 180 s (or `--hold-timeout <secs>`), then exits `3` with `outcome: "holding"` and explicit `confirm` / `cancel` commands.
+2. Run `wheelsdown land <branch> --json` (or `wheelsdown confirm <id> --json` once ready after `--hold`). The ticket id and a `wheelsdown wait <id>` command are printed on stderr immediately; if another ticket is holding the queue, stderr and JSON (`blocked_by`) tell you to wait for it.
+3. Read the JSON object on stdout. Report the outcome, the ticket id and, on failure, the failing check and its log path. Do not paraphrase a failure as success. Never auto-run `confirm` without completing the deliberate step the hold was created for.
 
 ## Shell timeouts
 
@@ -44,9 +47,9 @@ Your shell call may be killed while the land is running. Killing the CLI never s
 | Code | Meaning | What to do |
 |---|---|---|
 | 0 | Landed (or checks passed with `--check`) | Done. Report it. |
-| 1 | Refused: conflict, failed checks, or diverged target | Read the JSON `failure` and `fix`. Fix on your branch, commit, land again. A conflict needs a merge or rebase of the target into your branch. |
+| 1 | Refused, cancelled or expired | Read the JSON `failure` and `fix`. Fix on your branch, commit, land again. A conflict needs a merge or rebase of the target into your branch. For a cancelled or expired hold, the passing receipt is kept; submit a fresh `land` or `--hold`. |
 | 2 | Usage, config or local error | Read `fix`. A missing `wheelsdown.toml` on the target means run `wheelsdown init`, commit it on the target through the owner, then land. Ask rather than using `--bootstrap`. |
-| 3 | Pending: the observer detached, or the ticket waits for resume | Run the command in the JSON `again` field (`wheelsdown wait <id>`, or `wheelsdown resume <id>`). |
+| 3 | Pending: observer detached, parked until `resume`, or `holding` | If `again` is non-null, run it (`wheelsdown wait <id>` or `wheelsdown resume <id>`). If `outcome` is `"holding"`, `again` is `null`: perform the deliberate step (such as stopping the service or confirming review), then run `confirm` or `cancel`. |
 | 4 | Landed locally, delivery not proven | The local target has your work; wheelsdown could not prove the remote has it (it may or may not). Run `wheelsdown resume <id>`, which reads the remote back first. Do not push by hand. If the message says the remote changed `wheelsdown.toml`, report it: resuming runs the new checks. |
 
 ## Worktrees
