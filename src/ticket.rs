@@ -231,6 +231,13 @@ pub struct Ticket {
     /// push-retry checks after any stopped service has been restarted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hold_resumed: bool,
+    /// True when the caller explicitly chose the target branch with `--target`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub target_override: bool,
+    /// Optional GitHub CLI account (`user` or `user@hostname`) switched via `gh auth switch`
+    /// before network Git commands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gh_user: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -261,6 +268,8 @@ impl Ticket {
         self.branch == other.branch
             && self.pinned == other.pinned
             && self.target == other.target
+            && self.target_override == other.target_override
+            && self.gh_user == other.gh_user
             && self.mode == other.mode
             && self.keep == other.keep
             && self.note == other.note

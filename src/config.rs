@@ -64,14 +64,36 @@ pub struct Checkout {
 pub struct GitSettings {
     #[serde(default = "default_network_timeout")]
     pub network_timeout: u64,
+    /// Optional GitHub CLI account to activate (`gh auth switch --user <user>`) before
+    /// network Git commands. Accepts `user` or `user@hostname`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gh_user: Option<String>,
 }
 
 impl Default for GitSettings {
     fn default() -> Self {
         Self {
             network_timeout: default_network_timeout(),
+            gh_user: None,
         }
     }
+}
+
+pub fn validate_gh_user(spec: &str) -> Result<()> {
+    if spec.is_empty()
+        || spec.chars().any(|ch| ch.is_whitespace() || ch == '\0')
+        || spec.starts_with('-')
+    {
+        bail!(
+            "invalid gh_user `{spec}`: must be `user` or `user@hostname` without whitespace or leading `-`"
+        );
+    }
+    if let Some((user, host)) = spec.split_once('@')
+        && (user.is_empty() || host.is_empty() || host.contains('@') || host.starts_with('-'))
+    {
+        bail!("invalid gh_user `{spec}`: expected `user` or `user@hostname` with non-empty parts");
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
@@ -116,6 +138,9 @@ impl Config {
     fn validate(&self) -> Result<()> {
         if self.target.trim().is_empty() {
             bail!("wheelsdown.toml: `target` is empty");
+        }
+        if let Some(user) = &self.git.gh_user {
+            validate_gh_user(user).context("wheelsdown.toml: [git] gh_user")?;
         }
         let mut names = Vec::new();
         for check in &self.checks {

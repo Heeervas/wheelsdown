@@ -180,6 +180,28 @@ pub fn print_ticket_with_hold(ticket: &Ticket, blocked_by: Option<&Ticket>, as_j
     exit_code(ticket)
 }
 
+/// Prints a ticket whose local target has already advanced (`--until-local`) while remote
+/// delivery continues in the detached worker. Exits 0 so a stopped service can restart at once.
+pub fn print_local_landed(ticket: &Ticket, as_json: bool) -> i32 {
+    if as_json {
+        let mut object = ticket_json_with_hold(ticket, None);
+        if let Some(map) = object.as_object_mut() {
+            map.insert("outcome".to_string(), json!("landed_local"));
+        }
+        println!("{object}");
+    } else {
+        let landed = short(ticket.landed.as_deref().unwrap_or_default());
+        println!(
+            "landed locally (ticket {}): `{}` on `{}` at {} (delivery continues in background)",
+            ticket.id, ticket.branch, ticket.target, landed
+        );
+        if let Some(command) = again(ticket) {
+            println!("next: {command}");
+        }
+    }
+    0
+}
+
 fn ticket_text(ticket: &Ticket, blocked_by: Option<&Ticket>) -> String {
     let mut text = String::new();
     let id = &ticket.id;

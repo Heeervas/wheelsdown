@@ -1,6 +1,6 @@
 //! `land` and `wait`: admission, the kick, and the observer that prints the result.
 
-use crate::config::{Config, short};
+use crate::config::{Config, short, validate_gh_user};
 use crate::git::Git;
 use crate::repo::{Repo, local_git};
 use crate::report::{self, CliError};
@@ -15,6 +15,8 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+const FAST_POLL: Duration = Duration::from_millis(25);
+const FAST_POLL_WINDOW: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(200);
 /// The observer re-kicks the queue this often, so a dead worker never strands a ticket.
 const REKICK: Duration = Duration::from_secs(10);
@@ -44,6 +46,12 @@ pub struct LandArgs {
     /// Use the candidate's wheelsdown.toml when the target has none.
     #[arg(long)]
     pub bootstrap: bool,
+    /// Override the target branch to land onto (default: `target` in wheelsdown.toml).
+    #[arg(long, value_name = "BRANCH")]
+    pub target: Option<String>,
+    /// Switch `gh` account (`user` or `user@hostname`) before network Git calls.
+    #[arg(long, value_name = "USER")]
+    pub gh_user: Option<String>,
     #[command(flatten)]
     pub observe: ObserveArgs,
 }
@@ -85,8 +93,35 @@ pub fn land(args: &LandArgs) -> Result<i32, CliError> {
             ));
         }
     }
-    let config = admission_config(&git, &repo, &pinned, args.bootstrap)?;
-    if branch == config.target {
+    if let Some(user) = &args.gh_user {
+        validate_gh_user(user).map_err(|error| {
+            CliError::new(
+                format!("{error:#}"),
+                "pass a valid account name (`user` or `user@hostname`) to --gh-user",
+            )
+        })?;
+    }
+    if let Some(override_target) = &args.target {
+        if override_target.trim().is_empty() {
+            return Err(CliError::new(
+                "--target cannot be empty",
+                "pass an existing local branch name to --target",
+            ));
+        }
+        if git
+            .resolve(&repo.common, &format!("refs/heads/{override_target}"))?
+            .is_none()
+        {
+            return Err(CliError::new(
+                format!("no local target branch `{override_target}`"),
+                format!("create `{override_target}` locally, then land onto it"),
+            ));
+        }
+    }
+    let config = admission_config(&git, &repo, &pinned, args.bootstrap, args.target.as_deref())?;
+    let target = args.target.clone().unwrap_or_else(|| config.target.clone());
+    let gh_user = args.gh_user.clone().or_else(|| config.git.gh_user.clone());
+    if branch == target {
         return Err(CliError::new(
             format!("`{branch}` is the target branch"),
             "land a feature branch, not the target itself",
@@ -127,7 +162,7 @@ pub fn land(args: &LandArgs) -> Result<i32, CliError> {
         updated_at: crate::now(),
         branch: branch.clone(),
         pinned: pinned.clone(),
-        target: config.target.clone(),
+        target,
         mode: if args.check { Mode::Check } else { Mode::Land },
         keep: args.keep,
         note: args.note.clone(),
@@ -169,6 +204,8 @@ pub fn land(args: &LandArgs) -> Result<i32, CliError> {
         hold_decision: None,
         hold_relinquished: false,
         hold_resumed: false,
+        target_override: args.target.is_some(),
+        gh_user,
     };
     let admitted =
         store.with_queue_lock(|| admit(&store, &git, &repo, proposal, &frozen.secret))?;
@@ -200,7 +237,15 @@ pub fn land(args: &LandArgs) -> Result<i32, CliError> {
         holder.id.clone()
     });
     worker::kick(&repo, &store)?;
-    observe(&repo, &store, id, &args.observe, true, initial_blocked_by)
+    observe(
+        &repo,
+        &store,
+        id,
+        &args.observe,
+        true,
+        false,
+        initial_blocked_by,
+    )
 }
 
 pub fn wait(id: &str, args: &ObserveArgs) -> Result<i32, CliError> {
@@ -215,17 +260,30 @@ pub fn wait(id: &str, args: &ObserveArgs) -> Result<i32, CliError> {
     })?;
     let pending = !is_settled(&found, crate::now_ms());
     worker::kick(&repo, &store)?;
-    observe(&repo, &store, id, args, pending, None)
+    observe(&repo, &store, id, args, pending, false, None)
 }
 
 /// `confirm <id>`: atomically confirm a holding ticket so it lands immediately.
-pub fn confirm(id: &str, args: &ObserveArgs) -> Result<i32, CliError> {
-    decide_hold(id, HoldDecision::Confirmed, args)
+pub fn confirm(
+    id: &str,
+    args: &ObserveArgs,
+    until_local: bool,
+    gh_user: Option<&str>,
+) -> Result<i32, CliError> {
+    if let Some(user) = gh_user {
+        validate_gh_user(user).map_err(|error| {
+            CliError::new(
+                format!("{error:#}"),
+                "pass a valid account name (`user` or `user@hostname`) to --gh-user",
+            )
+        })?;
+    }
+    decide_hold(id, HoldDecision::Confirmed, args, until_local, gh_user)
 }
 
 /// `cancel <id>`: atomically release a holding ticket without moving the target.
 pub fn cancel(id: &str, args: &ObserveArgs) -> Result<i32, CliError> {
-    decide_hold(id, HoldDecision::Cancelled, args)
+    decide_hold(id, HoldDecision::Cancelled, args, false, None)
 }
 
 enum HoldAction {
@@ -233,7 +291,13 @@ enum HoldAction {
     Observe { notice: Option<String> },
 }
 
-fn decide_hold(id: &str, requested: HoldDecision, args: &ObserveArgs) -> Result<i32, CliError> {
+fn decide_hold(
+    id: &str,
+    requested: HoldDecision,
+    args: &ObserveArgs,
+    until_local: bool,
+    gh_user: Option<&str>,
+) -> Result<i32, CliError> {
     let cwd = std::env::current_dir().map_err(anyhow::Error::from)?;
     let repo = Repo::discover(&cwd)?;
     let store = Store::open(repo.state())?;
@@ -277,6 +341,11 @@ fn decide_hold(id: &str, requested: HoldDecision, args: &ObserveArgs) -> Result<
                     requested
                 };
                 ticket.hold_decision = Some(winner);
+                if winner == HoldDecision::Confirmed
+                    && let Some(user) = gh_user
+                {
+                    ticket.gh_user = Some(user.to_string());
+                }
                 ticket.state = State::Queued;
                 ticket.message = None;
                 ticket.fix = None;
@@ -329,7 +398,7 @@ fn decide_hold(id: &str, requested: HoldDecision, args: &ObserveArgs) -> Result<
                 eprintln!("{line}");
             }
             worker::kick(&repo, &store)?;
-            observe(&repo, &store, id, args, true, None)
+            observe(&repo, &store, id, args, true, until_local, None)
         }
     }
 }
@@ -344,7 +413,20 @@ pub enum Again {
 }
 
 /// `resume <id>` and `cleanup <id>`: put a recorded ticket back in the queue, then observe it.
-pub fn requeue(id: &str, again: Again, args: &ObserveArgs) -> Result<i32, CliError> {
+pub fn requeue(
+    id: &str,
+    again: Again,
+    args: &ObserveArgs,
+    gh_user: Option<&str>,
+) -> Result<i32, CliError> {
+    if let Some(user) = gh_user {
+        validate_gh_user(user).map_err(|error| {
+            CliError::new(
+                format!("{error:#}"),
+                "pass a valid account name (`user` or `user@hostname`) to --gh-user",
+            )
+        })?;
+    }
     let cwd = std::env::current_dir().map_err(anyhow::Error::from)?;
     let repo = Repo::discover(&cwd)?;
     let store = Store::open(repo.state())?;
@@ -366,7 +448,7 @@ pub fn requeue(id: &str, again: Again, args: &ObserveArgs) -> Result<i32, CliErr
         }
     }
     let ticket = store
-        .with_queue_lock(|| prepare_requeue(&store, id, again))
+        .with_queue_lock(|| prepare_requeue(&store, id, again, gh_user))
         .map_err(|error| {
             CliError::new(
                 format!("{error:#}"),
@@ -378,11 +460,16 @@ pub fn requeue(id: &str, again: Again, args: &ObserveArgs) -> Result<i32, CliErr
     }
     eprintln!("wheelsdown: ticket {id} queued again; reattach with: wheelsdown wait {id}");
     worker::kick(&repo, &store)?;
-    observe(&repo, &store, id, args, true, None)
+    observe(&repo, &store, id, args, true, false, None)
 }
 
 /// Re-queues the ticket, or returns it unchanged when there is nothing to do.
-fn prepare_requeue(store: &Store, id: &str, again: Again) -> anyhow::Result<Option<Ticket>> {
+fn prepare_requeue(
+    store: &Store,
+    id: &str,
+    again: Again,
+    gh_user: Option<&str>,
+) -> anyhow::Result<Option<Ticket>> {
     let mut ticket = store.find(id)?;
     if ticket.state == State::Holding {
         anyhow::bail!(
@@ -418,6 +505,11 @@ fn prepare_requeue(store: &Store, id: &str, again: Again) -> anyhow::Result<Opti
     if again == Again::Resume && ticket.hold_decision.is_some() {
         ticket.hold_relinquished = true;
         ticket.hold_resumed = true;
+    }
+    if again == Again::Resume
+        && let Some(user) = gh_user
+    {
+        ticket.gh_user = Some(user.to_string());
     }
     // The resumer's environment supplies values that were never persisted.
     let frozen = envs::freeze(&ticket.all_pass_names());
@@ -458,10 +550,19 @@ pub fn admission_config(
     repo: &Repo,
     pinned: &str,
     bootstrap: bool,
+    target_override: Option<&str>,
 ) -> Result<Config, CliError> {
     let fix = "fix wheelsdown.toml through a commit on the target";
     let mut found = None;
-    if let Some(head) = git.resolve(&repo.main, "HEAD")? {
+    if let Some(target_branch) = target_override
+        && let Some(oid) = git.resolve(&repo.common, &format!("refs/heads/{target_branch}"))?
+    {
+        found = Config::at_commit(git, &repo.main, &oid)
+            .map_err(|error| CliError::new(format!("{error:#}"), fix))?;
+    }
+    if found.is_none()
+        && let Some(head) = git.resolve(&repo.main, "HEAD")?
+    {
         found = Config::at_commit(git, &repo.main, &head)
             .map_err(|error| CliError::new(format!("{error:#}"), fix))?;
     }
@@ -584,6 +685,7 @@ fn observe(
     id: &str,
     args: &ObserveArgs,
     pending_at_start: bool,
+    until_local: bool,
     initial_blocked_by: Option<String>,
 ) -> Result<i32, CliError> {
     let started = Instant::now();
@@ -641,6 +743,9 @@ fn observe(
                 args.json,
             ));
         }
+        if until_local && ticket.landed.is_some() && ticket.phase >= Phase::LandedLocal {
+            return Ok(report::print_local_landed(&ticket, args.json));
+        }
         if last_phase != Some(ticket.phase) {
             eprintln!("wheelsdown: {id}: {}", ticket.phase.name());
             last_phase = Some(ticket.phase);
@@ -649,6 +754,11 @@ fn observe(
             worker::kick(repo, store)?;
             last_kick = Instant::now();
         }
-        thread::sleep(POLL);
+        let poll = if started.elapsed() < FAST_POLL_WINDOW {
+            FAST_POLL
+        } else {
+            POLL
+        };
+        thread::sleep(poll);
     }
 }

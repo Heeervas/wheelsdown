@@ -181,7 +181,8 @@ impl<'a> Job<'a> {
                 env.insert(name.to_string(), value.clone());
             }
         }
-        let git = Git::new(env, Duration::from_secs(ticket.network_timeout));
+        let git = Git::new(env, Duration::from_secs(ticket.network_timeout))
+            .with_gh_user(ticket.gh_user.clone());
         Job {
             store,
             repo,
@@ -572,7 +573,7 @@ fn push_message(pushed: &Finished) -> String {
 }
 
 /// Git's wording when it has no way to authenticate; matched case-insensitively.
-const AUTH_FAILURES: [&str; 7] = [
+const AUTH_FAILURES: [&str; 9] = [
     "could not read username",
     "could not read password",
     "terminal prompts disabled",
@@ -580,6 +581,8 @@ const AUTH_FAILURES: [&str; 7] = [
     "permission denied (publickey",
     "returned error: 403",
     "invalid username or password",
+    "repository not found",
+    "gh auth switch failed",
 ];
 
 fn is_auth_failure(stderr: &str) -> bool {

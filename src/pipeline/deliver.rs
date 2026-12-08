@@ -80,7 +80,7 @@ impl Job<'_> {
         let retry = match found {
             Ok(Some(config))
                 if !config.checks.is_empty()
-                    && config.target == self.ticket.target
+                    && (self.ticket.target_override || config.target == self.ticket.target)
                     && config.remote == self.ticket.remote =>
             {
                 Some(config)

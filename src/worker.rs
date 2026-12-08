@@ -121,7 +121,7 @@ fn wait_for_hold(store: &Store, id: &str) -> Result<()> {
         if remaining_ms == 0 {
             return Ok(());
         }
-        std::thread::sleep(Duration::from_millis(remaining_ms.min(250)));
+        std::thread::sleep(Duration::from_millis(remaining_ms.min(50)));
     }
 }
 

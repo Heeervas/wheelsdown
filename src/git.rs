@@ -32,6 +32,7 @@ pub fn scrubbed_environment() -> BTreeMap<String, String> {
 pub struct Git {
     env: BTreeMap<String, String>,
     network_timeout: Duration,
+    gh_user: Option<String>,
 }
 
 impl Git {
@@ -39,7 +40,65 @@ impl Git {
         Self {
             env,
             network_timeout,
+            gh_user: None,
         }
+    }
+
+    pub fn with_gh_user(mut self, gh_user: Option<String>) -> Self {
+        self.gh_user = gh_user;
+        self
+    }
+
+    /// Switches the active `gh` CLI account when `gh_user` is configured (`user` or `user@host`).
+    fn ensure_gh_user(&self, cwd: &Path) -> Result<Option<Finished>> {
+        let Some(spec) = self.gh_user.as_deref() else {
+            return Ok(None);
+        };
+        let mut command = Command::new("gh");
+        command
+            .env_clear()
+            .envs(&self.env)
+            .env("GH_PROMPT_DISABLED", "1")
+            .args(["auth", "switch"]);
+        if let Some((user, host)) = spec.split_once('@') {
+            command.args(["--hostname", host, "--user", user]);
+        } else {
+            command.args(["--user", spec]);
+        }
+        command.current_dir(cwd);
+        let timeout = Some(self.network_timeout);
+        let finished = match crate::store::without_run_lock_inheritance(|| {
+            proc::run(&mut command, Sink::Capture, timeout)
+        }) {
+            Ok(finished) => finished,
+            Err(error) => {
+                return Ok(Some(Finished {
+                    status: None,
+                    stdout: Vec::new(),
+                    stderr: format!("gh auth switch failed for `{spec}`: {error:#}").into_bytes(),
+                    timed_out: false,
+                    overflow: false,
+                }));
+            }
+        };
+        if finished.success() {
+            return Ok(None);
+        }
+        let detail = {
+            let err = finished.stderr_text();
+            if err.is_empty() {
+                finished.stdout_text()
+            } else {
+                err
+            }
+        };
+        Ok(Some(Finished {
+            status: finished.status,
+            stdout: Vec::new(),
+            stderr: format!("gh auth switch failed for `{spec}`: {detail}").into_bytes(),
+            timed_out: finished.timed_out,
+            overflow: finished.overflow,
+        }))
     }
 
     fn command(&self, cwd: &Path, args: &[&str]) -> Command {
@@ -69,6 +128,9 @@ impl Git {
         args: &[&str],
         extra: &[(&str, &str)],
     ) -> Result<Finished> {
+        if let Some(failed) = self.ensure_gh_user(cwd)? {
+            return Ok(failed);
+        }
         let mut command = self.command(cwd, args);
         command.envs(extra.iter().copied());
         let timeout = Some(self.network_timeout);

@@ -46,6 +46,12 @@ enum Command {
     /// Confirm a holding ticket so it lands immediately.
     Confirm {
         id: String,
+        /// Return exit 0 as soon as the local target advances; delivery continues in background.
+        #[arg(long, conflicts_with = "no_wait")]
+        until_local: bool,
+        /// Switch `gh` account (`user` or `user@hostname`) before network Git calls.
+        #[arg(long, value_name = "USER")]
+        gh_user: Option<String>,
         #[command(flatten)]
         observe: admit::ObserveArgs,
     },
@@ -58,6 +64,9 @@ enum Command {
     /// Continue a landed-but-undelivered (exit 4) or parked ticket; reads the remote back first.
     Resume {
         id: String,
+        /// Switch `gh` account (`user` or `user@hostname`) before network Git calls.
+        #[arg(long, value_name = "USER")]
+        gh_user: Option<String>,
         #[command(flatten)]
         observe: admit::ObserveArgs,
     },
@@ -158,14 +167,26 @@ fn main() {
     let (result, as_json) = match &cli.command {
         Command::Land(args) => (admit::land(args), args.observe.json),
         Command::Wait { id, observe } => (admit::wait(id, observe), observe.json),
-        Command::Confirm { id, observe } => (admit::confirm(id, observe), observe.json),
+        Command::Confirm {
+            id,
+            until_local,
+            gh_user,
+            observe,
+        } => (
+            admit::confirm(id, observe, *until_local, gh_user.as_deref()),
+            observe.json,
+        ),
         Command::Cancel { id, observe } => (admit::cancel(id, observe), observe.json),
-        Command::Resume { id, observe } => (
-            admit::requeue(id, admit::Again::Resume, observe),
+        Command::Resume {
+            id,
+            gh_user,
+            observe,
+        } => (
+            admit::requeue(id, admit::Again::Resume, observe, gh_user.as_deref()),
             observe.json,
         ),
         Command::Cleanup { id, observe } => (
-            admit::requeue(id, admit::Again::Cleanup, observe),
+            admit::requeue(id, admit::Again::Cleanup, observe, None),
             observe.json,
         ),
         Command::Status { json, limit } => (status::status(*json, *limit), *json),

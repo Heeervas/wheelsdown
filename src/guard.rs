@@ -138,7 +138,7 @@ pub fn guard(action: &str) -> Result<i32, CliError> {
             let repo = Repo::discover(&cwd)?;
             let git = local_git();
             let head = git.resolve(&repo.main, "HEAD")?.unwrap_or_default();
-            let target = admission_config(&git, &repo, &head, false)?.target;
+            let target = admission_config(&git, &repo, &head, false, None)?.target;
             install(&path, &target)?;
             println!("installed {shown}: direct pushes to `{target}` are refused");
             Ok(0)

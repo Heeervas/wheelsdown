@@ -22,7 +22,10 @@ wheelsdown land <branch> --json           # queue, check, land, push, clean up
 wheelsdown land <branch> --check --json   # run the checks only; lands nothing
 wheelsdown land <branch> --hold --json    # check and hold the slot (default 180s; exit 3)
 wheelsdown confirm <id> --json            # land a holding ticket immediately
+wheelsdown confirm <id> --until-local     # return exit 0 once local target advances; push continues in background
 wheelsdown cancel <id> --json             # release a holding ticket; keep its receipt
+wheelsdown land <branch> --target <t>     # land onto an alternate local target branch
+wheelsdown land <branch> --gh-user <user> # switch gh account before network Git calls (or set [git] gh_user)
 wheelsdown land <branch> --keep --json    # land but keep the worktree and branches
 wheelsdown wait <id>                      # attach to a ticket again
 wheelsdown resume <id>                    # retry a push that did not arrive

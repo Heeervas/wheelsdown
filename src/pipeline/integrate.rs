@@ -123,8 +123,12 @@ impl Job<'_> {
                 network_fix(&self.ticket, remote, &listed),
             ));
         }
-        if listed.stdout_text().is_empty() {
+        let text = listed.stdout_text();
+        let Some(tip) = text.split_whitespace().next() else {
             return Ok(None);
+        };
+        if self.git.resolve(&self.repo.common, tip)?.as_deref() == Some(tip) {
+            return Ok(Some(tip.to_string()));
         }
         Ok(Some(self.fetch_into_private_ref(remote)?))
     }
@@ -233,7 +237,8 @@ impl Job<'_> {
                 format!("add at least one [[checks]] entry on `{target}`"),
             ));
         }
-        if config.target != self.ticket.target || config.remote != self.ticket.remote {
+        let target_mismatch = !self.ticket.target_override && config.target != self.ticket.target;
+        if target_mismatch || config.remote != self.ticket.remote {
             return Err(error(
                 "the target's wheelsdown.toml changed `target` or `remote` since this ticket was admitted",
                 "submit the land again",
