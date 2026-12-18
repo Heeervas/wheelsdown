@@ -34,6 +34,17 @@ impl Job<'_> {
             return Err(pending(push_message(&pushed)));
         }
         let tip = remote_tip.unwrap_or_default();
+        let delivery = self.ticket.delivery_branch().to_string();
+        if delivery != self.ticket.target {
+            // The one merged retry integrates the moved target; a diverged push branch is
+            // reconciled by hand.
+            return Err(pending(format!(
+                "{remote}/{delivery} moved to {}, which the landing does not contain; reconcile \
+                 `{delivery}` by hand (wheelsdown never forces), then `wheelsdown resume {}`",
+                short(&tip),
+                self.ticket.id
+            )));
+        }
         if self.ticket.hold_decision == Some(HoldDecision::Confirmed) && !self.ticket.hold_resumed {
             return Err(pending(format!(
                 "{remote}/{} moved to {} during confirmed hold delivery; skipping push-retry checks so a stopped service is not delayed. Restart any stopped service, then run `wheelsdown resume {}`",
@@ -127,19 +138,20 @@ impl Job<'_> {
     }
 
     pub(super) fn push(&self, remote: &str, commit: &str) -> Step<Finished> {
-        let refspec = format!("{commit}:refs/heads/{}", self.ticket.target);
+        let refspec = format!("{commit}:refs/heads/{}", self.ticket.delivery_branch());
         let args = ["push", "--quiet", remote, &refspec];
         Ok(self
             .git
             .raw_network(&self.repo.main, &args, &[("WHEELSDOWN_PUSH", "1")])?)
     }
 
-    /// Asks the push endpoint whether it has `commit` at, or behind, the target tip.
+    /// Asks the push endpoint whether it has `commit` at, or behind, the delivery branch tip.
     pub(super) fn prove(&self, url: &str, commit: &str) -> Step<Proof> {
-        let target_ref = format!("refs/heads/{}", self.ticket.target);
+        let delivery = self.ticket.delivery_branch();
+        let delivery_ref = format!("refs/heads/{delivery}");
         let listed =
             self.git
-                .raw_network(&self.repo.main, &["ls-remote", url, &target_ref], &[])?;
+                .raw_network(&self.repo.main, &["ls-remote", url, &delivery_ref], &[])?;
         if !listed.success() {
             return Ok(Proof::Unknown(format!(
                 "cannot read back {}: {}",
@@ -154,7 +166,7 @@ impl Job<'_> {
         if tip == commit {
             return Ok(Proof::Delivered);
         }
-        let tip = match self.fetch_into_private_ref(url) {
+        let tip = match self.fetch_into_private_ref(url, delivery) {
             Ok(fetched) => fetched,
             Err(_) => {
                 return Ok(Proof::Unknown(format!(

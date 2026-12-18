@@ -26,6 +26,7 @@ wheelsdown confirm <id> --until-local     # return exit 0 once local target adva
 wheelsdown cancel <id> --json             # release a holding ticket; keep its receipt
 wheelsdown land <branch> --target <t>     # land onto an alternate local target branch
 wheelsdown land <branch> --gh-user <user> # switch gh account before network Git calls (or set [git] gh_user)
+wheelsdown land <branch> --push-branch <b> # advance the local target, push the landing to remote branch <b>
 wheelsdown land <branch> --keep --json    # land but keep the worktree and branches
 wheelsdown wait <id>                      # attach to a ticket again
 wheelsdown resume <id>                    # retry a push that did not arrive

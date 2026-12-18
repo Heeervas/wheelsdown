@@ -7,6 +7,9 @@ pub const TICKET_VERSION: u32 = 1;
 /// Tickets submitted with `--hold` use version 2 so older workers fail closed instead of
 /// advancing the target without confirmation.
 pub const HOLD_TICKET_VERSION: u32 = 2;
+/// Tickets that push to a branch other than the target (`--push-branch`) use version 3 so
+/// older workers fail closed instead of pushing the target.
+pub const PUSH_BRANCH_TICKET_VERSION: u32 = 3;
 pub const DEFAULT_HOLD_SECS: u64 = 180;
 pub const MAX_HOLD_SECS: u64 = 600;
 
@@ -238,6 +241,10 @@ pub struct Ticket {
     /// before network Git commands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gh_user: Option<String>,
+    /// Remote branch that receives the landed commit (`--push-branch`) when it is not the
+    /// target. `None` delivers to the target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_branch: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -263,6 +270,11 @@ impl Ticket {
         names
     }
 
+    /// The remote branch delivery pushes to and proves: `--push-branch`, else the target.
+    pub fn delivery_branch(&self) -> &str {
+        self.push_branch.as_deref().unwrap_or(&self.target)
+    }
+
     /// Same intent means a resubmission attaches instead of queueing a duplicate.
     pub fn same_intent(&self, other: &Ticket) -> bool {
         self.branch == other.branch
@@ -270,6 +282,7 @@ impl Ticket {
             && self.target == other.target
             && self.target_override == other.target_override
             && self.gh_user == other.gh_user
+            && self.delivery_branch() == other.delivery_branch()
             && self.mode == other.mode
             && self.keep == other.keep
             && self.note == other.note

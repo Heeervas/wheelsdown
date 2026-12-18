@@ -137,6 +137,7 @@ pub fn ticket_json_with_hold(ticket: &Ticket, blocked_by: Option<&Ticket>) -> Va
         "phase": ticket.phase,
         "branch": ticket.branch,
         "target": ticket.target,
+        "push_branch": ticket.delivery_branch(),
         "remote": ticket.remote,
         "note": ticket.note,
         "pinned": ticket.pinned,

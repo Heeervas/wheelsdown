@@ -6,8 +6,8 @@ use crate::repo::{Repo, local_git};
 use crate::report::{self, CliError};
 use crate::store::Store;
 use crate::ticket::{
-    DEFAULT_HOLD_SECS, HOLD_TICKET_VERSION, HoldDecision, MAX_HOLD_SECS, Mode, Outcome, Phase,
-    State, TICKET_VERSION, Ticket,
+    DEFAULT_HOLD_SECS, HOLD_TICKET_VERSION, HoldDecision, MAX_HOLD_SECS, Mode, Outcome,
+    PUSH_BRANCH_TICKET_VERSION, Phase, State, TICKET_VERSION, Ticket,
 };
 use crate::{envs, worker};
 use sha2::{Digest, Sha256};
@@ -52,6 +52,10 @@ pub struct LandArgs {
     /// Switch `gh` account (`user` or `user@hostname`) before network Git calls.
     #[arg(long, value_name = "USER")]
     pub gh_user: Option<String>,
+    /// Push the landed commit to this remote branch instead of the target (the local target
+    /// still advances).
+    #[arg(long, value_name = "BRANCH", conflicts_with = "check")]
+    pub push_branch: Option<String>,
     #[command(flatten)]
     pub observe: ObserveArgs,
 }
@@ -133,6 +137,13 @@ pub fn land(args: &LandArgs) -> Result<i32, CliError> {
             return Err(CliError::new(message, fix));
         }
     }
+    let push_branch = match &args.push_branch {
+        Some(name) => {
+            validate_push_branch(&git, &repo, name, &branch, config.remote.is_some())?;
+            Some(name.clone()).filter(|name| *name != target)
+        }
+        None => None,
+    };
     let hold_ttl = if args.hold {
         let secs = args.hold_timeout.unwrap_or(DEFAULT_HOLD_SECS);
         if secs == 0 || secs > MAX_HOLD_SECS {
@@ -151,7 +162,9 @@ pub fn land(args: &LandArgs) -> Result<i32, CliError> {
     };
     let frozen = envs::freeze(&config.env.pass);
     let proposal = Ticket {
-        version: if hold_ttl.is_some() {
+        version: if push_branch.is_some() {
+            PUSH_BRANCH_TICKET_VERSION
+        } else if hold_ttl.is_some() {
             HOLD_TICKET_VERSION
         } else {
             TICKET_VERSION
@@ -206,6 +219,7 @@ pub fn land(args: &LandArgs) -> Result<i32, CliError> {
         hold_resumed: false,
         target_override: args.target.is_some(),
         gh_user,
+        push_branch,
     };
     let admitted =
         store.with_queue_lock(|| admit(&store, &git, &repo, proposal, &frozen.secret))?;
@@ -529,6 +543,42 @@ fn prepare_requeue(
     ticket.updated_at = crate::now();
     store.save(&ticket)?;
     Ok(None)
+}
+
+/// `--push-branch` must name a valid branch other than the one landed (cleanup deletes that
+/// remote branch), and needs a remote to push to.
+fn validate_push_branch(
+    git: &Git,
+    repo: &Repo,
+    name: &str,
+    branch: &str,
+    has_remote: bool,
+) -> Result<(), CliError> {
+    let fix = "pass a branch name such as `wip` to --push-branch";
+    let full = format!("refs/heads/{name}");
+    if name.trim().is_empty()
+        || !git
+            .raw(&repo.common, &["check-ref-format", &full])?
+            .success()
+    {
+        return Err(CliError::new(
+            format!("--push-branch `{name}` is not a valid branch name"),
+            fix,
+        ));
+    }
+    if name == branch {
+        return Err(CliError::new(
+            format!("--push-branch `{name}` is the branch being landed"),
+            "push to another branch: cleanup deletes the landed branch on the remote",
+        ));
+    }
+    if !has_remote {
+        return Err(CliError::new(
+            "--push-branch needs a remote, and wheelsdown.toml sets none",
+            "set `remote` in wheelsdown.toml, or drop --push-branch",
+        ));
+    }
+    Ok(())
 }
 
 fn current_branch(git: &Git, cwd: &Path) -> Result<String, CliError> {

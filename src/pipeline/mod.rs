@@ -527,7 +527,8 @@ fn push_pending(ticket: &mut Ticket, halt: Halt) {
     ticket.failure = failure.map(|failure| *failure);
     let resume = format!(
         "wheelsdown resume {} (by hand, only if the remote has not moved: git push {remote} {landed}:refs/heads/{})",
-        ticket.id, ticket.target
+        ticket.id,
+        ticket.delivery_branch()
     );
     ticket.fix = Some(if is_auth_failure(&reason) {
         let remote = crate::redact::urls(&remote);
@@ -550,7 +551,10 @@ fn landed_message(ticket: &Ticket) -> String {
         short(&landed)
     );
     if let Some(remote) = &ticket.remote {
-        message.push_str(&format!("; delivery to `{remote}` verified"));
+        message.push_str(&format!(
+            "; delivery to `{remote}/{}` verified",
+            ticket.delivery_branch()
+        ));
     }
     message
 }

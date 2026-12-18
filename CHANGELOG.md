@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `wheelsdown land <branch> --push-branch <name>` advances the local target as usual but pushes the landed commit to `<name>` on the remote and proves delivery there; a later plain `land` pushes the target with everything. Integration still reads the remote target. A push branch that moved to a commit the landing lacks stops with exit `4` (push pending) instead of the merged retry. These tickets use ticket schema version 3 so older binaries fail closed instead of pushing the target (upgrade wheelsdown before using `--push-branch`). Results carry `push_branch` in JSON.
+
 ## 0.1.4 (2026-12-06)
 
 - Held landings (`wheelsdown land <branch> --hold`, optional `--hold-timeout <1..=600>`, default 180 s) with `wheelsdown confirm <id>` and `wheelsdown cancel <id>`. After checks pass with a reusable receipt, the ticket holds the head of the queue (ahead of queued and older resumed tickets) until confirmed, cancelled or expired, exits `3` with `outcome: "holding"` and `again: null`, and notifies blocked callers on stderr, JSON (`blocked_by`) and `status`. Confirming revalidates the receipt and refuses without starting a fresh check run if the target or inputs drifted outside `[receipts] irrelevant_paths`; landing early, cancelling or expiring releases the slot immediately while keeping the passing receipt. Hold tickets use ticket schema version 2 so older wheelsdown binaries fail closed instead of advancing unconfirmed (upgrade wheelsdown before using `--hold`).

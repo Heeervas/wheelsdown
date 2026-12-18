@@ -174,6 +174,7 @@ wheelsdown land feature --check
 |---|---|
 | `--check` | 在候选提交上运行检查，或复用匹配的已通过结果，并报告；不移动目标分支。 |
 | `--keep` | 完成落地，但保留工作树、本地分支和远程分支。 |
+| `--push-branch <name>` | 照常推进本地目标分支，但把落地提交推送到远程的这个分支（默认：目标分支）。不能与 `--check` 同用。 |
 | `--note <text>` | 存储在工单上，并用于合并提交信息（`Merge <branch>: <note>`）。 |
 | `--expect-tip <sha>` | 除非该分支当前指向此提交，否则拒绝准入。 |
 | `--bootstrap` | 当目标分支没有 `wheelsdown.toml` 时，使用候选分支自带的 `wheelsdown.toml`。 |

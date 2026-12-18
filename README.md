@@ -189,13 +189,16 @@ Agent behaviour:
 | `--note <text>` | Stored on the ticket and used in the merge commit message (`Merge <branch>: <note>`). |
 | `--expect-tip <sha>` | Refuse admission unless the branch currently points at this commit. |
 | `--bootstrap` | Use the candidate's `wheelsdown.toml` when the target has none. |
+| `--push-branch <name>` | Advance the local target as usual, but push the landed commit to this branch on the remote (default: the target). See below. Conflicts with `--check`. |
 | `--wait-timeout <secs>` | Stop observing after this long (exit `3`); the land continues. |
 | `--no-wait` | Admit and print the ticket id, then return (exit `3`). |
 | `--json` | One JSON object on stdout; progress on stderr. |
 
 `wait`, `confirm`, `cancel`, `resume` and `cleanup` take `--json`, `--wait-timeout <secs>` and `--no-wait`. `status` takes `--json` and `--limit <N>` (default 10).
 
-Running the same `land` again (same branch, commit, target, remote, mode, `--keep`, note, `--bootstrap` and `--hold` timeout) attaches to the pending ticket instead of queueing a duplicate (attaching to a holding ticket does not renew its deadline). Submitting a plain `land` or `--check` for a branch and commit that is currently holding is refused with the holding ticket's `confirm` and `cancel` commands.
+`--push-branch` keeps work off the remote target for a while: for example `--push-branch wip` delivers each landing to `origin/wip` while local `main` advances, and a later plain `land` pushes `main` with everything. Integration still reads the remote target, delivery is proven at the push branch, and a push branch that moved to a commit the landing lacks stops at exit `4` without the merged retry; reconcile it by hand, then `wheelsdown resume <id>`. The value must name a branch other than the one landed. These tickets use schema version 3, so older binaries refuse them instead of pushing the target.
+
+Running the same `land` again (same branch, commit, target, push branch, remote, mode, `--keep`, note, `--bootstrap` and `--hold` timeout) attaches to the pending ticket instead of queueing a duplicate (attaching to a holding ticket does not renew its deadline). Submitting a plain `land` or `--check` for a branch and commit that is currently holding is refused with the holding ticket's `confirm` and `cancel` commands.
 
 `target`, `remote` and `env.pass` names are read at submission from `wheelsdown.toml` at the main worktree's `HEAD`; the worker refuses the ticket if the target's copy names a different target or remote. A ticket needing uncaptured `env.pass` names waits for `wheelsdown resume <id>`, which captures them from your shell. The remote must have exactly one push URL ([details](docs/how-it-works.md#target-move-and-push)).
 

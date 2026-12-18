@@ -174,6 +174,7 @@ Opciones de `land`:
 |---|---|
 | `--check` | Ejecuta las comprobaciones sobre el candidato, o reutiliza un resultado correcto equivalente, e informa; no mueve la rama destino. |
 | `--keep` | Aterriza, pero conserva el worktree, la rama local y la rama remota. |
+| `--push-branch <nombre>` | Avanza la rama destino local como siempre, pero empuja el commit aterrizado a esta rama del remoto (por defecto, la rama destino). Incompatible con `--check`. |
 | `--note <text>` | Se guarda en el ticket y se usa en el mensaje del commit de merge (`Merge <branch>: <note>`). |
 | `--expect-tip <sha>` | Rechaza la admisión salvo que la rama apunte ahora mismo a este commit. |
 | `--bootstrap` | Usa el `wheelsdown.toml` del candidato cuando la rama destino no tiene uno. |

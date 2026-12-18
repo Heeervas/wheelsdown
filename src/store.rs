@@ -4,7 +4,9 @@
 //! directory fsync) and happens under `queue.lock`. `run.lock` is held by the one worker that
 //! processes tickets; observers never take it.
 
-use crate::ticket::{HOLD_TICKET_VERSION, State, TICKET_VERSION, Ticket};
+use crate::ticket::{
+    HOLD_TICKET_VERSION, PUSH_BRANCH_TICKET_VERSION, State, TICKET_VERSION, Ticket,
+};
 use anyhow::{Context, Result, bail};
 use rustix::io::{FdFlags, fcntl_setfd};
 use std::collections::BTreeMap;
@@ -336,9 +338,12 @@ fn read_ticket(path: &Path) -> Result<Ticket> {
     let bytes = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     let ticket: Ticket = serde_json::from_slice(&bytes)
         .with_context(|| format!("cannot parse {}", path.display()))?;
-    if !matches!(ticket.version, TICKET_VERSION | HOLD_TICKET_VERSION) {
+    if !matches!(
+        ticket.version,
+        TICKET_VERSION | HOLD_TICKET_VERSION | PUSH_BRANCH_TICKET_VERSION
+    ) {
         bail!(
-            "{} has ticket version {}; this wheelsdown reads versions {TICKET_VERSION}..={HOLD_TICKET_VERSION}",
+            "{} has ticket version {}; this wheelsdown reads versions {TICKET_VERSION}..={PUSH_BRANCH_TICKET_VERSION}",
             path.display(),
             ticket.version
         );

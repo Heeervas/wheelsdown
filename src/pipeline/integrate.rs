@@ -130,15 +130,17 @@ impl Job<'_> {
         if self.git.resolve(&self.repo.common, tip)?.as_deref() == Some(tip) {
             return Ok(Some(tip.to_string()));
         }
-        Ok(Some(self.fetch_into_private_ref(remote)?))
+        let target = self.ticket.target.clone();
+        Ok(Some(self.fetch_into_private_ref(remote, &target)?))
     }
 
     pub(super) fn fetch_ref(&self) -> String {
         format!("refs/wheelsdown/fetch/{}", self.ticket.id)
     }
 
-    pub(super) fn fetch_into_private_ref(&self, source: &str) -> Step<String> {
-        let refspec = format!("+refs/heads/{}:{}", self.ticket.target, self.fetch_ref());
+    /// Fetches `branch` of `source` into the ticket's private ref.
+    pub(super) fn fetch_into_private_ref(&self, source: &str, branch: &str) -> Step<String> {
+        let refspec = format!("+refs/heads/{branch}:{}", self.fetch_ref());
         let args = [
             "fetch",
             "--quiet",
