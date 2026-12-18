@@ -24,7 +24,18 @@ fn push_branch_delivers_aside_and_a_plain_land_catches_the_target_up() {
     assert_eq!(remote_wip(), fx.rev("main"));
     assert_eq!(fx.remote_main(), initial, "the remote target is untouched");
 
-    let second = fx.run(&["land", "second", "--push-branch", "wip", "--keep", "--json"]);
+    // Held (version 3 ticket with a hold), then confirmed: the Nadi landing path.
+    let held = fx.run(&[
+        "land",
+        "second",
+        "--hold",
+        "--push-branch",
+        "wip",
+        "--keep",
+        "--json",
+    ]);
+    assert_eq!(held.code, 3, "{}", held.stderr);
+    let second = fx.run(&["confirm", held.field("id"), "--json"]);
     assert_eq!(second.code, 0, "{}", second.stderr);
     assert_eq!(remote_wip(), second.field("landed"));
     assert_eq!(fx.remote_main(), initial);
