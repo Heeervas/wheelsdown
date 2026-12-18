@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.1.5 (2026-12-18)
 
+- `wheelsdown confirm <id> --until-local` returns exit `0` as soon as the local target advances; delivery continues in the background.
+- `[git] gh_user` (or `land --gh-user <user>`) switches the `gh` account (`user` or `user@hostname`) before network Git calls.
+- `wheelsdown land <branch> --target <t>` lands onto an alternate local target branch for that ticket.
+- A landing whose remote target is already known to match skips the redundant fetch.
 - `wheelsdown land <branch> --push-branch <name>` advances the local target as usual but pushes the landed commit to `<name>` on the remote and proves delivery there; a later plain `land` pushes the target with everything. Integration still reads the remote target. A push branch that moved to a commit the landing lacks stops with exit `4` (push pending) instead of the merged retry. These tickets use ticket schema version 3 so older binaries fail closed instead of pushing the target (upgrade wheelsdown before using `--push-branch`). Results carry `push_branch` in JSON.
 
 ## 0.1.4 (2026-12-06)
